@@ -42,6 +42,12 @@ jobs:
           extensions: mbstring, bcmath, pdo_mysql, gd, zip
           coverage: none
 
+      # Install Composer dependencies FIRST
+      - name: Install Composer Dependencies
+        working-directory: backend
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      # Prepare Laravel environment AFTER Composer installation
       - name: Prepare Laravel Environment
         working-directory: backend
         run: |
@@ -55,10 +61,7 @@ jobs:
           DB_USERNAME: root
           DB_PASSWORD: root
 
-      - name: Install Composer Dependencies
-        working-directory: backend
-        run: composer install --no-interaction --prefer-dist
-
+      # Run Laravel tests
       - name: Run Laravel Tests
         working-directory: backend
         run: php artisan test
@@ -82,14 +85,19 @@ jobs:
         include:
           - app: admin-app
             run_tests: false
+
           - app: auth-app
             run_tests: true
+
           - app: cart-app
             run_tests: true
+
           - app: checkout-app
             run_tests: true
+
           - app: host-app
             run_tests: false
+
           - app: product-app
             run_tests: true
 
