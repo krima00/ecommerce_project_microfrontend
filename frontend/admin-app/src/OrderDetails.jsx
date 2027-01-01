@@ -10,52 +10,136 @@ function OrderDetails() {
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let isMounted = true;
+
     const fetchOrder = async () => {
       try {
         setLoading(true);
         setError("");
+        setOrder(null);
 
+        // Validate order ID
+        const orderId = Number(id);
+
+        if (!Number.isInteger(orderId) || orderId <= 0) {
+          throw new Error("Invalid order ID.");
+        }
+
+        // Check authentication
         const token = localStorage.getItem("auth_token");
 
-        const response = await axios.get(`${API_URL}/admin/orders/${id}`, {
+        if (!token) {
+          throw new Error("Authentication required. Please log in again.");
+        }
+
+        const response = await axios.get(`${API_URL}/admin/orders/${orderId}`, {
           headers: {
             Authorization: `Bearer ${token}`,
             Accept: "application/json",
           },
+          signal: controller.signal,
         });
 
-        setOrder(response.data.data);
+        const orderData = response.data?.data;
+
+        // Validate API response
+        if (
+          !orderData ||
+          typeof orderData !== "object" ||
+          Array.isArray(orderData)
+        ) {
+          throw new Error("Invalid order details received from server.");
+        }
+
+        if (!Array.isArray(orderData.items)) {
+          throw new Error("Invalid order items received from server.");
+        }
+
+        if (!isMounted) return;
+
+        setOrder({
+          ...orderData,
+          items: orderData.items.filter(
+            (item) => item && typeof item === "object",
+          ),
+          user:
+            orderData.user && typeof orderData.user === "object"
+              ? orderData.user
+              : null,
+          payment:
+            orderData.payment && typeof orderData.payment === "object"
+              ? orderData.payment
+              : null,
+        });
       } catch (error) {
-        setError(
-          error.response?.data?.message || "Unable to load order details.",
-        );
+        if (axios.isCancel(error)) return;
+
+        console.error("Order details error:", error);
+
+        if (isMounted) {
+          setError(
+            error.response?.data?.message ||
+              error.message ||
+              "Unable to load order details.",
+          );
+        }
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchOrder();
-  }, [id]);
 
-  const formatPrice = (amount) =>
-    Number(amount || 0).toLocaleString("en-IN", {
+    return () => {
+      isMounted = false;
+      controller.abort();
+    };
+  }, [id, retry]);
+
+  // Safely format price
+  const formatPrice = (amount) => {
+    const value = Number(amount);
+
+    const safeAmount = Number.isFinite(value) && value >= 0 ? value : 0;
+
+    return safeAmount.toLocaleString("en-IN", {
       style: "currency",
       currency: "INR",
       minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     });
+  };
 
+  // Safely format date
   const formatDate = (date) => {
     if (!date) return "N/A";
 
-    return new Date(date).toLocaleString("en-IN", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "N/A";
+    }
+
+    return parsedDate.toLocaleString("en-IN", {
       day: "2-digit",
       month: "short",
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
     });
+  };
+
+  // Safely format quantity
+  const formatQuantity = (quantity) => {
+    const value = Number(quantity);
+
+    return Number.isInteger(value) && value > 0 ? value : 0;
   };
 
   const statusStyle = (status) => {
@@ -68,7 +152,10 @@ function OrderDetails() {
       cancelled: "bg-red-50 text-red-700 ring-red-200",
     };
 
-    return styles[status] || "bg-gray-100 text-gray-700 ring-gray-200";
+    return (
+      styles[String(status || "").toLowerCase()] ||
+      "bg-gray-100 text-gray-700 ring-gray-200"
+    );
   };
 
   const paymentStyle = (status) => {
@@ -92,14 +179,16 @@ function OrderDetails() {
 
   const totalItems =
     order?.items?.reduce(
-      (total, item) => total + Number(item.quantity || 0),
+      (total, item) => total + formatQuantity(item.quantity),
       0,
     ) || 0;
 
+  // Loading screen
   if (loading) {
     return (
       <div className="flex min-h-[65vh] flex-col items-center justify-center">
         <div className="h-12 w-12 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-600" />
+
         <p className="mt-4 text-sm font-medium text-gray-500">
           Loading order details...
         </p>
@@ -107,36 +196,53 @@ function OrderDetails() {
     );
   }
 
+  // Error screen
   if (error) {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-2xl">
           !
         </div>
+
         <h2 className="mt-4 text-lg font-bold text-red-800">
           Unable to load order
         </h2>
+
         <p className="mt-2 text-sm text-red-600">{error}</p>
-        <Link
-          to="/orders"
-          className="mt-5 inline-flex rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
-        >
-          Back to Orders
-        </Link>
+
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            onClick={() => setRetry((previous) => previous + 1)}
+            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Try Again
+          </button>
+
+          <Link
+            to="/orders"
+            className="rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
+          >
+            Back to Orders
+          </Link>
+        </div>
       </div>
     );
   }
 
+  // Order not found
   if (!order) {
     return (
       <div className="rounded-2xl border border-gray-200 bg-white p-10 text-center">
         <div className="text-4xl">📦</div>
+
         <h2 className="mt-3 text-lg font-bold text-gray-800">
           Order not found
         </h2>
+
         <p className="mt-1 text-sm text-gray-500">
           The requested order could not be found.
         </p>
+
         <Link
           to="/orders"
           className="mt-5 inline-flex text-sm font-semibold text-indigo-600 hover:text-indigo-700"
@@ -156,17 +262,22 @@ function OrderDetails() {
             <Link to="/" className="hover:text-indigo-600">
               Dashboard
             </Link>
+
             <span>/</span>
+
             <Link to="/orders" className="hover:text-indigo-600">
               Orders
             </Link>
+
             <span>/</span>
+
             <span className="font-medium text-indigo-600">Order Details</span>
           </div>
 
           <h1 className="text-2xl font-bold tracking-tight text-gray-900 md:text-3xl">
             Order Details
           </h1>
+
           <p className="mt-1 text-sm text-gray-500">
             View and manage all information related to this order.
           </p>
@@ -184,14 +295,17 @@ function OrderDetails() {
       {/* Order Hero */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-indigo-700 via-indigo-600 to-violet-600 p-6 text-white shadow-lg shadow-indigo-100 md:p-8">
         <div className="pointer-events-none absolute -right-10 -top-20 h-64 w-64 rounded-full bg-white/10" />
+
         <div className="pointer-events-none absolute -bottom-28 right-40 h-64 w-64 rounded-full bg-white/10" />
 
         <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
           <div>
             <p className="text-sm font-medium text-indigo-100">ORDER NUMBER</p>
+
             <h2 className="mt-2 text-3xl font-bold tracking-wide">
-              #{order.order_number}
+              #{order.order_number || order.id}
             </h2>
+
             <p className="mt-3 text-sm text-indigo-100">
               Placed on {formatDate(order.created_at)}
             </p>
@@ -202,8 +316,9 @@ function OrderDetails() {
               <p className="text-xs font-medium text-indigo-100">
                 ORDER STATUS
               </p>
+
               <span className="mt-2 inline-flex rounded-lg bg-white px-3 py-1.5 text-xs font-bold capitalize text-indigo-700">
-                {order.status}
+                {order.status || "Unknown"}
               </span>
             </div>
 
@@ -211,6 +326,7 @@ function OrderDetails() {
               <p className="text-xs font-medium text-indigo-100">
                 TOTAL AMOUNT
               </p>
+
               <p className="mt-2 text-2xl font-bold">
                 {formatPrice(order.total_amount)}
               </p>
@@ -225,14 +341,17 @@ function OrderDetails() {
           <div className="flex items-center justify-between">
             <div>
               <p className={labelClass}>Total Products</p>
+
               <p className="mt-2 text-2xl font-bold text-gray-900">
-                {order.items?.length || 0}
+                {order.items.length}
               </p>
             </div>
+
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-2xl">
               🛍️
             </div>
           </div>
+
           <p className="mt-2 text-xs text-gray-400">Different products</p>
         </div>
 
@@ -240,14 +359,17 @@ function OrderDetails() {
           <div className="flex items-center justify-between">
             <div>
               <p className={labelClass}>Total Quantity</p>
+
               <p className="mt-2 text-2xl font-bold text-gray-900">
                 {totalItems}
               </p>
             </div>
+
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-2xl">
               📦
             </div>
           </div>
+
           <p className="mt-2 text-xs text-gray-400">Items ordered</p>
         </div>
 
@@ -255,14 +377,17 @@ function OrderDetails() {
           <div className="flex items-center justify-between">
             <div>
               <p className={labelClass}>Payment Status</p>
+
               <p className="mt-2 text-lg font-bold capitalize text-gray-900">
                 {order.payment?.payment_status || "Pending"}
               </p>
             </div>
+
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 text-2xl">
               💳
             </div>
           </div>
+
           <p className="mt-2 text-xs text-gray-400">Payment information</p>
         </div>
       </div>
@@ -275,8 +400,10 @@ function OrderDetails() {
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-xl">
               📋
             </div>
+
             <div>
               <h2 className="font-bold text-gray-900">Order Information</h2>
+
               <p className="mt-0.5 text-xs text-gray-400">
                 Basic order details
               </p>
@@ -286,7 +413,7 @@ function OrderDetails() {
           <div className="grid grid-cols-2 gap-x-4 gap-y-6">
             <div>
               <p className={labelClass}>Order Number</p>
-              <p className={valueClass}>{order.order_number}</p>
+              <p className={valueClass}>{order.order_number || order.id}</p>
             </div>
 
             <div>
@@ -296,10 +423,11 @@ function OrderDetails() {
 
             <div>
               <p className={labelClass}>Order Status</p>
+
               <span
                 className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${statusStyle(order.status)}`}
               >
-                {order.status}
+                {order.status || "Unknown"}
               </span>
             </div>
 
@@ -316,8 +444,10 @@ function OrderDetails() {
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-xl">
               👤
             </div>
+
             <div>
               <h2 className="font-bold text-gray-900">Customer Information</h2>
+
               <p className="mt-0.5 text-xs text-gray-400">
                 Customer contact details
               </p>
@@ -352,8 +482,10 @@ function OrderDetails() {
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-50 text-xl">
               🛍️
             </div>
+
             <div>
               <h2 className="font-bold text-gray-900">Ordered Products</h2>
+
               <p className="mt-1 text-xs text-gray-400">
                 All products included in this order
               </p>
@@ -361,7 +493,7 @@ function OrderDetails() {
           </div>
 
           <span className="w-fit rounded-lg bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
-            {order.items?.length || 0} Products
+            {order.items.length} Products
           </span>
         </div>
 
@@ -379,13 +511,17 @@ function OrderDetails() {
             </thead>
 
             <tbody className="divide-y divide-gray-100">
-              {order.items?.length > 0 ? (
-                order.items.map((item) => (
-                  <tr key={item.id} className="transition hover:bg-gray-50/80">
+              {order.items.length > 0 ? (
+                order.items.map((item, index) => (
+                  <tr
+                    key={item.id ?? index}
+                    className="transition hover:bg-gray-50/80"
+                  >
                     <td className="px-6 py-5">
                       <p className="font-semibold text-gray-800">
-                        {item.product_name}
+                        {item.product_name || "Unknown Product"}
                       </p>
+
                       <p className="mt-1 text-xs text-gray-400">
                         Product ID: {item.product_id || "N/A"}
                       </p>
@@ -397,7 +533,7 @@ function OrderDetails() {
 
                     <td className="px-6 py-5">
                       <span className="inline-flex min-w-10 justify-center rounded-lg bg-gray-100 px-3 py-1.5 text-sm font-semibold text-gray-700">
-                        {item.quantity}
+                        {formatQuantity(item.quantity)}
                       </span>
                     </td>
 
@@ -428,8 +564,10 @@ function OrderDetails() {
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-50 text-xl">
               📍
             </div>
+
             <div>
               <h2 className="font-bold text-gray-900">Delivery Address</h2>
+
               <p className="mt-0.5 text-xs text-gray-400">
                 Shipping and contact information
               </p>
@@ -475,8 +613,10 @@ function OrderDetails() {
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-xl">
               💳
             </div>
+
             <div>
               <h2 className="font-bold text-gray-900">Payment Information</h2>
+
               <p className="mt-0.5 text-xs text-gray-400">
                 Payment method and transaction details
               </p>
@@ -486,6 +626,7 @@ function OrderDetails() {
           <div className="space-y-5">
             <div>
               <p className={labelClass}>Payment Method</p>
+
               <p className={`${valueClass} uppercase`}>
                 {order.payment?.payment_method || "N/A"}
               </p>
@@ -493,6 +634,7 @@ function OrderDetails() {
 
             <div>
               <p className={labelClass}>Payment Status</p>
+
               <span
                 className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${paymentStyle(order.payment?.payment_status)}`}
               >
@@ -502,6 +644,7 @@ function OrderDetails() {
 
             <div>
               <p className={labelClass}>Payment Reference</p>
+
               <p className={valueClass}>
                 {order.payment?.transaction_id || "N/A"}
               </p>
@@ -516,8 +659,10 @@ function OrderDetails() {
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-xl">
             🧾
           </div>
+
           <div>
             <h2 className="font-bold text-gray-900">Order Summary</h2>
+
             <p className="mt-0.5 text-xs text-gray-400">
               Complete payment breakdown
             </p>
@@ -527,6 +672,7 @@ function OrderDetails() {
         <div className="ml-auto max-w-md space-y-4">
           <div className="flex justify-between text-sm">
             <span className="text-gray-500">Subtotal</span>
+
             <span className="font-semibold text-gray-800">
               {formatPrice(order.subtotal)}
             </span>
@@ -534,6 +680,7 @@ function OrderDetails() {
 
           <div className="flex justify-between text-sm">
             <span className="text-gray-500">Shipping</span>
+
             <span className="font-semibold text-gray-800">
               {formatPrice(order.shipping_amount)}
             </span>
@@ -541,14 +688,16 @@ function OrderDetails() {
 
           <div className="flex justify-between text-sm">
             <span className="text-gray-500">Discount</span>
+
             <span className="font-semibold text-emerald-600">
-              -{formatPrice(order.discount_amount || 0)}
+              -{formatPrice(order.discount_amount)}
             </span>
           </div>
 
           <div className="border-t border-dashed border-gray-200 pt-5">
             <div className="flex items-center justify-between gap-3">
               <span className="font-bold text-gray-900">Total Amount</span>
+
               <span className="text-2xl font-bold text-indigo-600">
                 {formatPrice(order.total_amount)}
               </span>

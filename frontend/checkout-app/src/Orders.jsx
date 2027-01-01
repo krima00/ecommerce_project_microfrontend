@@ -1,15 +1,27 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import axios from "axios";
+import { useTranslation } from "react-i18next";
 
-const API_URL = "http://127.0.0.1:8000/api";
+import { getOrders } from "./api/checkoutApi";
+import { getApiErrorMessage } from "./utils/apiError";
 
 function Orders() {
+  const { t, i18n } = useTranslation();
+
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const navigate = useNavigate();
+
+  const localeMap = {
+    en: "en-IN",
+    hi: "hi-IN",
+    gu: "gu-IN",
+    mr: "mr-IN",
+  };
+
+  const currentLocale = localeMap[i18n.resolvedLanguage] || "en-IN";
 
   const getHeaders = () => ({
     Authorization: `Bearer ${localStorage.getItem("auth_token")}`,
@@ -17,15 +29,15 @@ function Orders() {
   });
 
   const formatPrice = (price) =>
-    Number(price || 0).toLocaleString("en-IN", {
+    Number(price || 0).toLocaleString(currentLocale, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
 
   const formatDate = (date) => {
-    if (!date) return "Date unavailable";
+    if (!date) return t("ordersPage.dateUnavailable");
 
-    return new Date(date).toLocaleDateString("en-IN", {
+    return new Date(date).toLocaleDateString(currentLocale, {
       day: "numeric",
       month: "short",
       year: "numeric",
@@ -49,17 +61,16 @@ function Orders() {
     try {
       setError("");
 
-      const response = await axios.get(`${API_URL}/orders`, {
-        headers: getHeaders(),
-      });
+      const response = await getOrders();
 
-      const result = response.data.data;
+      const result = response.data;
       const orderList = Array.isArray(result) ? result : result?.data || [];
 
       setOrders(orderList);
     } catch (error) {
       console.error(error);
-      setError(error.response?.data?.message || "Unable to load orders.");
+
+      setError(getApiErrorMessage(error, t("ordersErrors.loadFailed")));
     } finally {
       setLoading(false);
     }
@@ -74,7 +85,7 @@ function Orders() {
       <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-700" />
-          <p className="text-gray-600">Loading your orders...</p>
+          <p className="text-gray-600">{t("ordersPage.loading")}</p>
         </div>
       </div>
     );
@@ -83,21 +94,20 @@ function Orders() {
   return (
     <div className="min-h-screen bg-gray-50 px-4 py-8 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-5xl">
-        {/* Heading */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-sm font-semibold uppercase tracking-widest text-violet-600">
-              Your Shopping
+              {t("ordersPage.shopping")}
             </p>
 
-            <h1 className="mt-2 text-3xl font-bold text-gray-900">My Orders</h1>
+            <h1 className="mt-2 text-3xl font-bold text-gray-900">
+              {t("ordersPage.title")}
+            </h1>
 
-            <p className="mt-2 text-gray-500">View and track your purchases.</p>
+            <p className="mt-2 text-gray-500">{t("ordersPage.description")}</p>
           </div>
-
         </div>
 
-        {/* Error */}
         {error && (
           <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
             {error}
@@ -106,15 +116,14 @@ function Orders() {
               onClick={fetchOrders}
               className="ml-3 font-semibold underline"
             >
-              Retry
+              {t("ordersPage.retry")}
             </button>
           </div>
         )}
 
-        {/* Orders */}
         <section>
           <h2 className="mb-5 text-xl font-bold text-gray-900">
-            All Orders ({orders.length})
+            {t("ordersPage.allOrders", { count: orders.length })}
           </h2>
 
           {orders.length === 0 ? (
@@ -122,18 +131,18 @@ function Orders() {
               <div className="text-5xl">📦</div>
 
               <h2 className="mt-4 text-xl font-bold text-gray-900">
-                No Orders Yet
+                {t("ordersPage.emptyTitle")}
               </h2>
 
               <p className="mt-2 text-gray-500">
-                You have not placed any orders yet.
+                {t("ordersPage.emptyDescription")}
               </p>
 
               <Link
                 to="/products"
                 className="mt-6 inline-block rounded-xl bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800"
               >
-                Start Shopping
+                {t("ordersPage.startShopping")}
               </Link>
             </div>
           ) : (
@@ -150,11 +159,14 @@ function Orders() {
                       </h3>
 
                       <p className="mt-1 text-sm text-gray-500">
-                        Placed on {formatDate(order.created_at)}
+                        {t("ordersPage.placedOn")}{" "}
+                        {formatDate(order.created_at)}
                       </p>
 
                       <p className="mt-2 text-sm text-gray-500">
-                        {order.items?.length || 0} product(s)
+                        {t("ordersPage.products", {
+                          count: order.items?.length || 0,
+                        })}
                       </p>
                     </div>
 
@@ -166,14 +178,16 @@ function Orders() {
                       <span
                         className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ${statusClass(order.status)}`}
                       >
-                        {order.status}
+                        {t(`ordersPage.status.${order.status}`, {
+                          defaultValue: order.status,
+                        })}
                       </span>
                     </div>
                   </div>
 
                   <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-4">
                     <p className="text-sm text-gray-500">
-                      Payment:{" "}
+                      {t("ordersPage.payment")}:{" "}
                       <span className="font-medium uppercase text-gray-700">
                         {order.payment?.payment_method || "COD"}
                       </span>
@@ -183,7 +197,7 @@ function Orders() {
                       onClick={() => navigate(`/orders/${order.id}`)}
                       className="font-semibold text-violet-700 hover:text-violet-900"
                     >
-                      View Details →
+                      {t("ordersPage.viewDetails")} →
                     </button>
                   </div>
                 </div>

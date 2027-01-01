@@ -3,16 +3,19 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreCategoryRequest;
+use App\Http\Requests\UpdateCategoryRequest;
+use App\Http\Resources\CategoryResource;
 use App\Models\Category;
-use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
+
 class CategoryController extends Controller
 {
+    // Display active categories
     public function index()
     {
         $categories = Category::whereHas('products', function ($query) {
-                $query->where('is_active', true);
-            })
+            $query->where('is_active', true);
+        })
             ->withCount([
                 'products' => function ($query) {
                     $query->where('is_active', true);
@@ -24,67 +27,58 @@ class CategoryController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Categories retrieved successfully.',
-            'data' => $categories,
+            'data' => CategoryResource::collection($categories),
         ]);
     }
 
-    // get all categories list to admin
+    // Admin: Display all categories
     public function adminIndex()
     {
         $categories = Category::withCount('products')
             ->latest()
             ->paginate(10);
 
+        $categories->getCollection()->transform(function ($category) {
+            return (new CategoryResource($category))->resolve();
+        });
+
         return response()->json([
             'success' => true,
             'data' => $categories,
         ]);
     }
 
-    // create category - admin
-    public function store(Request $request)
+    // Admin: Create category
+    public function store(StoreCategoryRequest $request)
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => ['required', 'string', 'max:255', 'unique:categories,slug'],
-            'description' => ['nullable', 'string'],
-        ]);
+        $validated = $request->validated();
 
         $category = Category::create($validated);
 
         return response()->json([
             'success' => true,
             'message' => 'Category created successfully.',
-            'data' => $category,
+            'data' => new CategoryResource($category),
         ], 201);
     }
 
-    // update cateogry
-    public function update(Request $request, $id)
+    // Admin: Update category
+    public function update(UpdateCategoryRequest $request, $id)
     {
         $category = Category::findOrFail($id);
 
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => [
-                'required',
-                'string',
-                'max:255',
-                Rule::unique('categories', 'slug')->ignore($category->id),
-            ],
-            'description' => ['nullable', 'string'],
-        ]);
+        $validated = $request->validated();
 
         $category->update($validated);
 
         return response()->json([
             'success' => true,
             'message' => 'Category updated successfully.',
-            'data' => $category,
+            'data' => new CategoryResource($category),
         ]);
     }
 
-    // delete category only if category has no products with itself
+    // Admin: Delete category
     public function destroy($id)
     {
         $category = Category::findOrFail($id);

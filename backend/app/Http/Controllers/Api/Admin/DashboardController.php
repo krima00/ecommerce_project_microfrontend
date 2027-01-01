@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\DashboardSalesReportRequest;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
@@ -37,17 +37,9 @@ class DashboardController extends Controller
     }
 
     // Admin Sales and Revenue Report
-    public function salesReport(Request $request)
+    public function salesReport(DashboardSalesReportRequest $request)
     {
-        // Validate date filters
-        $validated = $request->validate([
-            'from_date' => ['nullable', 'date_format:Y-m-d'],
-            'to_date' => [
-                'nullable',
-                'date_format:Y-m-d',
-                'after_or_equal:from_date',
-            ],
-        ]);
+        $validated = $request->validated();
 
         $fromDate = $validated['from_date'] ?? null;
         $toDate = $validated['to_date'] ?? null;

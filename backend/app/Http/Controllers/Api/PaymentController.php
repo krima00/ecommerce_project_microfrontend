@@ -3,9 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\PaymentResource;
 use App\Models\Order;
 use App\Models\Payment;
 use Illuminate\Http\Request;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\DB;
 
 class PaymentController extends Controller
@@ -30,15 +32,9 @@ class PaymentController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Payment details retrieved successfully.',
-            'data' => [
-                'order_number' => $order->order_number,
-                'subtotal' => $order->payment->subtotal,
-                'shipping_amount' => $order->payment->shipping_amount,
-                'discount_amount' => $order->payment->discount_amount,
-                'total_amount' => $order->payment->total_amount,
-                'payment_method' => $order->payment->payment_method,
-                'payment_status' => $order->payment->payment_status,
-            ],
+            'data' => new PaymentResource(
+                $order->payment->load('order')
+            ),
         ]);
     }
 
@@ -61,6 +57,11 @@ class PaymentController extends Controller
             ->latest()
             ->paginate(10);
 
+        // Transform payment data without losing pagination
+        $payments->getCollection()->transform(function ($payment) {
+            return (new PaymentResource($payment))->resolve();
+        });
+
         return response()->json([
             'success' => true,
             'message' => 'Payments retrieved successfully.',
@@ -68,7 +69,7 @@ class PaymentController extends Controller
         ]);
     }
 
-    // Mark a payment as paid for Admin
+    // Admin marks payment as paid
     public function adminMarkPaid($id)
     {
         return DB::transaction(function () use ($id) {
@@ -100,8 +101,46 @@ class PaymentController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Payment marked as paid successfully.',
-                'data' => $payment,
+                'data' => new PaymentResource($payment),
             ]);
         });
+    }
+
+    // Download customer payment receipt
+    public function downloadReceipt(Request $request, int $orderId)
+    {
+        // Find only the logged-in customer's order
+        $order = $request->user()
+            ->orders()
+            ->with(['items', 'payment', 'user'])
+            ->findOrFail($orderId);
+
+        // Check payment exists
+        if (!$order->payment) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment details not found.',
+            ], 404);
+        }
+
+        // Receipt is available only for paid payments
+        if ($order->payment->payment_status !== Payment::STATUS_PAID) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Receipt is available only after payment is completed.',
+            ], 422);
+        }
+
+        // Generate PDF
+        $pdf = Pdf::loadView('pdf.payment-receipt', [
+            'order' => $order,
+            'payment' => $order->payment,
+            'customer' => $order->user,
+        ]);
+
+        // Download PDF
+        return $pdf->download(
+            'receipt-' . $order->order_number . '.pdf'
+        );
     }
 }

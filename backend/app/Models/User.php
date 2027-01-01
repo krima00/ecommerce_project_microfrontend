@@ -55,4 +55,10 @@ class User extends Authenticatable
     {
         return $this->hasMany(Order::class);
     }
+
+    // A customer can have multiple return requests
+    public function returnRequests(): HasMany
+    {
+        return $this->hasMany(ReturnRequest::class);
+    }
 }

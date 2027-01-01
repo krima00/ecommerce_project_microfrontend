@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { Link, useParams } from "react-router-dom";
 
@@ -8,57 +8,148 @@ function CustomerDetails() {
   const { id } = useParams();
 
   const [customer, setCustomer] = useState(null);
-  const [totalSpent, setTotalSpent] = useState("0.00");
+  const [totalSpent, setTotalSpent] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const token = localStorage.getItem("auth_token");
+  // Fetch customer details
+  const fetchCustomer = useCallback(
+    async (signal) => {
+      const customerId = Number(id);
 
-  const fetchCustomer = async () => {
-    try {
-      setLoading(true);
-      setError("");
+      // Validate customer ID
+      if (!Number.isInteger(customerId) || customerId <= 0) {
+        setCustomer(null);
+        setError("Invalid customer ID.");
+        setLoading(false);
+        return;
+      }
 
-      const response = await axios.get(`${API_URL}/admin/customers/${id}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-        },
-      });
+      const token = localStorage.getItem("auth_token");
 
-      setCustomer(response.data.data.customer);
-      setTotalSpent(response.data.data.total_spent);
-    } catch (error) {
-      setError(
-        error.response?.data?.message || "Unable to load customer details.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+      // Check authentication
+      if (!token) {
+        setCustomer(null);
+        setError("Your session has expired. Please login again.");
+        setLoading(false);
+        return;
+      }
+
+      try {
+        setLoading(true);
+        setError("");
+
+        const response = await axios.get(
+          `${API_URL}/admin/customers/${customerId}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+            },
+            signal,
+          },
+        );
+
+        // Validate API response
+        const result = response.data?.data;
+        const customerData = result?.customer;
+
+        if (
+          !customerData ||
+          typeof customerData !== "object" ||
+          !Number.isInteger(Number(customerData.id)) ||
+          !Array.isArray(customerData.orders)
+        ) {
+          throw new Error("Invalid customer details received from server.");
+        }
+
+        setCustomer({
+          ...customerData,
+          orders: customerData.orders.filter(
+            (order) =>
+              order &&
+              Number.isInteger(Number(order.id)) &&
+              Number(order.id) > 0,
+          ),
+        });
+
+        const spent = Number(result.total_spent);
+
+        setTotalSpent(Number.isFinite(spent) && spent >= 0 ? spent : 0);
+      } catch (error) {
+        if (error.code === "ERR_CANCELED") return;
+
+        setCustomer(null);
+
+        setError(
+          error.response?.data?.message ||
+            error.message ||
+            "Unable to load customer details.",
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [id],
+  );
 
   useEffect(() => {
-    fetchCustomer();
-  }, [id]);
+    const controller = new AbortController();
 
-  // Format price
-  const formatPrice = (amount) =>
-    Number(amount || 0).toLocaleString("en-IN", {
+    fetchCustomer(controller.signal);
+
+    return () => {
+      controller.abort();
+    };
+  }, [fetchCustomer]);
+
+  // Format price safely
+  const formatPrice = (amount) => {
+    const value = Number(amount);
+
+    const safeAmount = Number.isFinite(value) ? value : 0;
+
+    return safeAmount.toLocaleString("en-IN", {
       style: "currency",
       currency: "INR",
       minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     });
+  };
 
-  // Format date
+  // Format date safely
   const formatDate = (date) => {
     if (!date) return "N/A";
 
-    return new Date(date).toLocaleDateString("en-IN", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "N/A";
+    }
+
+    return parsedDate.toLocaleDateString("en-IN", {
       day: "2-digit",
       month: "short",
       year: "numeric",
     });
   };
+
+  // Safe customer name
+  const customerName =
+    typeof customer?.name === "string" && customer.name.trim()
+      ? customer.name.trim()
+      : "Unknown Customer";
+
+  // Safe order count
+  const ordersCount = Number(customer?.orders_count);
+
+  const safeOrdersCount =
+    Number.isInteger(ordersCount) && ordersCount >= 0 ? ordersCount : 0;
+
+  // Safe orders
+  const orders = Array.isArray(customer?.orders) ? customer.orders : [];
 
   // Order status colors
   const statusStyle = (status) => {
@@ -92,10 +183,12 @@ function CustomerDetails() {
   const labelClass =
     "text-xs font-semibold uppercase tracking-wider text-gray-400";
 
+  // Loading
   if (loading) {
     return (
       <div className="flex min-h-[65vh] flex-col items-center justify-center">
         <div className="h-10 w-10 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-600" />
+
         <p className="mt-4 text-sm text-gray-500">
           Loading customer details...
         </p>
@@ -103,6 +196,7 @@ function CustomerDetails() {
     );
   }
 
+  // Error
   if (error) {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
@@ -116,21 +210,34 @@ function CustomerDetails() {
 
         <p className="mt-2 text-sm text-red-600">{error}</p>
 
-        <Link
-          to="/customers"
-          className="mt-5 inline-flex rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
-        >
-          Back to Customers
-        </Link>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => fetchCustomer()}
+            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Try Again
+          </button>
+
+          <Link
+            to="/customers"
+            className="rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
+          >
+            Back to Customers
+          </Link>
+        </div>
       </div>
     );
   }
 
+  // Customer not found
   if (!customer) {
     return (
       <div className="rounded-2xl border border-gray-200 bg-white p-10 text-center">
         <div className="text-4xl">👤</div>
+
         <h2 className="mt-3 font-bold text-gray-800">Customer not found</h2>
+
         <Link
           to="/customers"
           className="mt-4 inline-block text-sm font-semibold text-indigo-600"
@@ -150,11 +257,15 @@ function CustomerDetails() {
             <Link to="/" className="hover:text-indigo-600">
               Dashboard
             </Link>
+
             <span>/</span>
+
             <Link to="/customers" className="hover:text-indigo-600">
               Customers
             </Link>
+
             <span>/</span>
+
             <span className="font-medium text-indigo-600">
               Customer Details
             </span>
@@ -183,7 +294,7 @@ function CustomerDetails() {
 
         <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center">
           <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-white/30 bg-white/15 text-4xl font-bold backdrop-blur">
-            {customer.name?.charAt(0).toUpperCase() || "?"}
+            {customerName.charAt(0).toUpperCase()}
           </div>
 
           <div>
@@ -191,10 +302,10 @@ function CustomerDetails() {
               CUSTOMER PROFILE
             </p>
 
-            <h2 className="mt-1 text-2xl font-bold">{customer.name}</h2>
+            <h2 className="mt-1 text-2xl font-bold">{customerName}</h2>
 
             <p className="mt-1 break-all text-sm text-indigo-100">
-              {customer.email}
+              {customer.email || "N/A"}
             </p>
 
             <div className="mt-3 flex flex-wrap gap-2">
@@ -218,7 +329,7 @@ function CustomerDetails() {
               <p className={labelClass}>Total Orders</p>
 
               <h2 className="mt-2 text-3xl font-bold text-gray-900">
-                {customer.orders_count || 0}
+                {safeOrdersCount}
               </h2>
             </div>
 
@@ -272,20 +383,23 @@ function CustomerDetails() {
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
           <div>
             <p className={labelClass}>Customer Name</p>
+
             <p className="mt-2 text-sm font-semibold text-gray-800">
-              {customer.name}
+              {customerName}
             </p>
           </div>
 
           <div>
             <p className={labelClass}>Email Address</p>
+
             <p className="mt-2 break-all text-sm font-semibold text-gray-800">
-              {customer.email}
+              {customer.email || "N/A"}
             </p>
           </div>
 
           <div>
             <p className={labelClass}>Customer ID</p>
+
             <p className="mt-2 text-sm font-semibold text-gray-800">
               #{customer.id}
             </p>
@@ -293,6 +407,7 @@ function CustomerDetails() {
 
           <div>
             <p className={labelClass}>Registration Date</p>
+
             <p className="mt-2 text-sm font-semibold text-gray-800">
               {formatDate(customer.created_at)}
             </p>
@@ -319,13 +434,13 @@ function CustomerDetails() {
           </div>
 
           <span className="w-fit rounded-lg bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
-            {customer.orders?.length || 0} Orders
+            {orders.length} Orders
           </span>
         </div>
 
         {/* Orders Table */}
         <div className="overflow-x-auto">
-          {customer.orders?.length > 0 ? (
+          {orders.length > 0 ? (
             <table className="w-full min-w-[950px] text-left">
               <thead className="bg-gray-50">
                 <tr className="text-xs uppercase tracking-wider text-gray-500">
@@ -346,57 +461,72 @@ function CustomerDetails() {
               </thead>
 
               <tbody className="divide-y divide-gray-100">
-                {customer.orders.map((order) => (
-                  <tr key={order.id} className="transition hover:bg-gray-50/80">
-                    <td className="px-6 py-5">
-                      <p className="font-semibold text-gray-800">
-                        #{order.order_number}
-                      </p>
+                {orders.map((order) => {
+                  const orderStatus =
+                    typeof order.status === "string" ? order.status : "N/A";
 
-                      <p className="mt-1 text-xs text-gray-400">
-                        Order ID: {order.id}
-                      </p>
-                    </td>
+                  const paymentStatus = order.payment?.payment_status || "N/A";
 
-                    <td className="px-6 py-5 text-sm text-gray-500">
-                      {formatDate(order.created_at)}
-                    </td>
+                  const orderNumber = order.order_number || order.id;
 
-                    <td className="px-6 py-5 text-sm text-gray-600">
-                      {order.items?.length || 0} Products
-                    </td>
+                  const productCount = Array.isArray(order.items)
+                    ? order.items.length
+                    : 0;
 
-                    <td className="px-6 py-5 text-sm font-bold text-gray-800">
-                      {formatPrice(order.total_amount)}
-                    </td>
+                  return (
+                    <tr
+                      key={order.id}
+                      className="transition hover:bg-gray-50/80"
+                    >
+                      <td className="px-6 py-5">
+                        <p className="font-semibold text-gray-800">
+                          #{orderNumber}
+                        </p>
 
-                    <td className="px-6 py-5">
-                      <span
-                        className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${paymentStyle(order.payment?.payment_status)}`}
-                      >
-                        {order.payment?.payment_status || "N/A"}
-                      </span>
-                    </td>
+                        <p className="mt-1 text-xs text-gray-400">
+                          Order ID: {order.id}
+                        </p>
+                      </td>
 
-                    <td className="px-6 py-5">
-                      <span
-                        className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${statusStyle(order.status)}`}
-                      >
-                        {order.status}
-                      </span>
-                    </td>
+                      <td className="px-6 py-5 text-sm text-gray-500">
+                        {formatDate(order.created_at)}
+                      </td>
 
-                    {/* View Order Button */}
-                    <td className="px-6 py-5 text-right">
-                      <Link
-                        to={`/orders/${order.id}`}
-                        className="inline-flex whitespace-nowrap rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
-                      >
-                        View Order →
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="px-6 py-5 text-sm text-gray-600">
+                        {productCount} Products
+                      </td>
+
+                      <td className="px-6 py-5 text-sm font-bold text-gray-800">
+                        {formatPrice(order.total_amount)}
+                      </td>
+
+                      <td className="px-6 py-5">
+                        <span
+                          className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${paymentStyle(paymentStatus)}`}
+                        >
+                          {paymentStatus}
+                        </span>
+                      </td>
+
+                      <td className="px-6 py-5">
+                        <span
+                          className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${statusStyle(orderStatus)}`}
+                        >
+                          {orderStatus}
+                        </span>
+                      </td>
+
+                      <td className="px-6 py-5 text-right">
+                        <Link
+                          to={`/orders/${order.id}`}
+                          className="inline-flex whitespace-nowrap rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                        >
+                          View Order →
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           ) : (

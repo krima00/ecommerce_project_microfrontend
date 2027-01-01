@@ -1,9 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import ConfirmDialog from "../../shared/ConfirmDialog";
 
 const API_URL = "http://127.0.0.1:8000/api";
+
+const allowedStatuses = [
+  "pending",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+
+const allowedPaymentStatuses = ["pending", "paid", "cancelled"];
 
 export default function Orders() {
   const [orders, setOrders] = useState([]);
@@ -20,53 +31,68 @@ export default function Orders() {
   const [status, setStatus] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("");
 
-  // Confirmation dialog states
   const [showStatusDialog, setShowStatusDialog] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [selectedStatus, setSelectedStatus] = useState("");
 
-  const getHeaders = () => ({
-    Authorization: `Bearer ${localStorage.getItem("auth_token")}`,
-    Accept: "application/json",
-  });
+  const isMounted = useRef(false);
+  const requestController = useRef(null);
+  const requestId = useRef(0);
+  const updatingRef = useRef(false);
 
-  // Format price
-  const formatPrice = (price) =>
-    Number(price || 0).toLocaleString("en-IN", {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 2,
-    });
+  const getHeaders = () => {
+    const token = localStorage.getItem("auth_token");
 
-  // Format date
+    return {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    };
+  };
+
+  const formatPrice = (price) => {
+    const amount = Number(price);
+
+    return (Number.isFinite(amount) && amount >= 0 ? amount : 0).toLocaleString(
+      "en-IN",
+      {
+        style: "currency",
+        currency: "INR",
+        maximumFractionDigits: 2,
+      },
+    );
+  };
+
   const formatDate = (date) => {
     if (!date) return "-";
 
-    return new Date(date).toLocaleDateString("en-IN", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "-";
+    }
+
+    return parsedDate.toLocaleDateString("en-IN", {
       day: "numeric",
       month: "short",
       year: "numeric",
     });
   };
 
-  // Order status styling
   const statusClass = (orderStatus) => {
-    switch (orderStatus) {
-      case "pending":
-        return "bg-amber-100 text-amber-700";
-      case "confirmed":
-        return "bg-blue-100 text-blue-700";
-      case "processing":
-        return "bg-indigo-100 text-indigo-700";
-      case "shipped":
-        return "bg-purple-100 text-purple-700";
-      case "delivered":
-        return "bg-green-100 text-green-700";
-      case "cancelled":
-        return "bg-red-100 text-red-700";
-      default:
-        return "bg-gray-100 text-gray-700";
-    }
+    const colors = {
+      pending: "bg-amber-100 text-amber-700",
+      confirmed: "bg-blue-100 text-blue-700",
+      processing: "bg-indigo-100 text-indigo-700",
+      shipped: "bg-purple-100 text-purple-700",
+      delivered: "bg-green-100 text-green-700",
+      cancelled: "bg-red-100 text-red-700",
+      paid: "bg-green-100 text-green-700",
+    };
+
+    return (
+      colors[String(orderStatus || "").toLowerCase()] ||
+      "bg-gray-100 text-gray-700"
+    );
   };
 
   // Fetch orders
@@ -74,44 +100,145 @@ export default function Orders() {
     page = 1,
     filters = { search, status, paymentStatus },
   ) => {
+    const token = localStorage.getItem("auth_token");
+
+    if (!token) {
+      setError("Authentication required. Please log in again.");
+      setLoading(false);
+      return false;
+    }
+
+    const pageNumber = Number(page);
+
+    if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+      setError("Invalid page number.");
+      return false;
+    }
+
+    // Validate filters
+    if (filters.status && !allowedStatuses.includes(filters.status)) {
+      setError("Invalid order status filter.");
+      return false;
+    }
+
+    if (
+      filters.paymentStatus &&
+      !allowedPaymentStatuses.includes(filters.paymentStatus)
+    ) {
+      setError("Invalid payment status filter.");
+      return false;
+    }
+
+    // Cancel the previous list request.
+    requestController.current?.abort();
+
+    const controller = new AbortController();
+    requestController.current = controller;
+
+    const currentRequestId = ++requestId.current;
+
     try {
       setLoading(true);
       setError("");
 
       const response = await axios.get(`${API_URL}/admin/orders`, {
         headers: getHeaders(),
+        signal: controller.signal,
         params: {
-          search: filters.search,
+          search: filters.search.trim(),
           status: filters.status,
           payment_status: filters.paymentStatus,
-          page,
+          page: pageNumber,
         },
       });
 
-      const result = response.data.data;
+      const result = response.data?.data;
 
-      setOrders(result.data || []);
-      setCurrentPage(result.current_page || 1);
-      setLastPage(result.last_page || 1);
+      if (!result || !Array.isArray(result.data)) {
+        throw new Error("Invalid orders response received from server.");
+      }
+
+      const responseCurrentPage = Number(result.current_page);
+      const responseLastPage = Number(result.last_page);
+
+      if (
+        !Number.isInteger(responseCurrentPage) ||
+        responseCurrentPage < 1 ||
+        !Number.isInteger(responseLastPage) ||
+        responseLastPage < 1
+      ) {
+        throw new Error("Invalid pagination data received from server.");
+      }
+
+      if (!isMounted.current || currentRequestId !== requestId.current) {
+        return false;
+      }
+
+      setOrders(result.data);
+      setCurrentPage(responseCurrentPage);
+      setLastPage(responseLastPage);
+
+      return true;
     } catch (error) {
-      setError(error.response?.data?.message || "Unable to load orders.");
+      if (axios.isCancel(error)) {
+        return false;
+      }
+
+      console.error("Orders fetch error:", error);
+
+      if (isMounted.current && currentRequestId === requestId.current) {
+        setError(
+          error.response?.data?.message ||
+            error.message ||
+            "Unable to load orders.",
+        );
+      }
+
+      return false;
     } finally {
-      setLoading(false);
+      if (currentRequestId === requestId.current) {
+        if (isMounted.current) {
+          setLoading(false);
+        }
+
+        requestController.current = null;
+      }
     }
   };
 
   useEffect(() => {
+    isMounted.current = true;
+
     fetchOrders(1);
+
+    return () => {
+      isMounted.current = false;
+      requestController.current?.abort();
+    };
   }, []);
 
   // Apply filters
   const applyFilters = () => {
+    if (search.length > 100) {
+      setError("Search cannot contain more than 100 characters.");
+      return;
+    }
+
+    if (loading || updatingRef.current) return;
+
     setCurrentPage(1);
-    fetchOrders(1, { search, status, paymentStatus });
+
+    fetchOrders(1, {
+      search,
+      status,
+      paymentStatus,
+    });
   };
 
   // Clear filters
   const clearFilters = () => {
+    if (loading || updatingRef.current) return;
+
     setSearch("");
     setStatus("");
     setPaymentStatus("");
@@ -126,23 +253,76 @@ export default function Orders() {
 
   // Open confirmation dialog
   const confirmStatusChange = (orderId, newStatus) => {
-    setSelectedOrderId(orderId);
+    const validId = Number(orderId);
+
+    if (!Number.isInteger(validId) || validId <= 0) {
+      setError("Invalid order selected.");
+      return;
+    }
+
+    if (!allowedStatuses.includes(newStatus)) {
+      setError("Invalid order status selected.");
+      return;
+    }
+
+    const order = orders.find((item) => Number(item.id) === validId);
+
+    if (!order) {
+      setError("Selected order could not be found.");
+      return;
+    }
+
+    if (order.status === "cancelled" || order.status === "delivered") {
+      setError("This order status cannot be changed.");
+      return;
+    }
+
+    if (order.status === newStatus) return;
+
+    setError("");
+    setMessage("");
+    setSelectedOrderId(validId);
     setSelectedStatus(newStatus);
     setShowStatusDialog(true);
   };
 
   // Update order status
   const updateStatus = async (orderId, newStatus) => {
+    if (updatingRef.current) return false;
+
+    const validId = Number(orderId);
+
+    if (!Number.isInteger(validId) || validId <= 0) {
+      setError("Invalid order ID.");
+      return false;
+    }
+
+    if (!allowedStatuses.includes(newStatus)) {
+      setError("Invalid order status.");
+      return false;
+    }
+
+    const token = localStorage.getItem("auth_token");
+
+    if (!token) {
+      setError("Authentication required. Please log in again.");
+      return false;
+    }
+
+    updatingRef.current = true;
+
     try {
-      setUpdatingId(orderId);
+      setUpdatingId(validId);
       setError("");
       setMessage("");
 
       await axios.put(
-        `${API_URL}/admin/orders/${orderId}/status`,
+        `${API_URL}/admin/orders/${validId}/status`,
         { status: newStatus },
         { headers: getHeaders() },
       );
+
+      if (!isMounted.current) return false;
 
       setMessage("Order status updated successfully.");
 
@@ -154,23 +334,33 @@ export default function Orders() {
 
       return true;
     } catch (error) {
-      setError(
-        error.response?.data?.message || "Unable to update order status.",
-      );
+      console.error("Order status update error:", error);
+
+      if (isMounted.current) {
+        setError(
+          error.response?.data?.message || "Unable to update order status.",
+        );
+      }
 
       return false;
     } finally {
-      setUpdatingId(null);
+      updatingRef.current = false;
+
+      if (isMounted.current) {
+        setUpdatingId(null);
+      }
     }
   };
 
   // Confirm status change
   const handleConfirmStatusChange = async () => {
-    if (!selectedOrderId || !selectedStatus) return;
+    if (selectedOrderId === null || !selectedStatus || updatingRef.current) {
+      return;
+    }
 
     const success = await updateStatus(selectedOrderId, selectedStatus);
 
-    if (success) {
+    if (success && isMounted.current) {
       setShowStatusDialog(false);
       setSelectedOrderId(null);
       setSelectedStatus("");
@@ -179,7 +369,7 @@ export default function Orders() {
 
   // Close confirmation dialog
   const closeStatusDialog = () => {
-    if (updatingId !== null) return;
+    if (updatingRef.current) return;
 
     setShowStatusDialog(false);
     setSelectedOrderId(null);
@@ -229,6 +419,7 @@ export default function Orders() {
           <input
             type="text"
             value={search}
+            maxLength={100}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search order number or customer..."
             className="rounded-lg border border-gray-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
@@ -263,7 +454,7 @@ export default function Orders() {
         <div className="mt-4 flex flex-wrap gap-3">
           <button
             onClick={applyFilters}
-            disabled={loading}
+            disabled={loading || updatingId !== null}
             className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             Apply Filters
@@ -271,15 +462,21 @@ export default function Orders() {
 
           <button
             onClick={clearFilters}
-            disabled={loading}
+            disabled={loading || updatingId !== null}
             className="rounded-lg border border-gray-200 px-5 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
           >
             Clear Filters
           </button>
 
           <button
-            onClick={() => fetchOrders(currentPage)}
-            disabled={loading}
+            onClick={() =>
+              fetchOrders(currentPage, {
+                search,
+                status,
+                paymentStatus,
+              })
+            }
+            disabled={loading || updatingId !== null}
             className="rounded-lg border border-gray-200 px-5 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
           >
             Refresh
@@ -315,8 +512,8 @@ export default function Orders() {
               </thead>
 
               <tbody className="divide-y divide-gray-100">
-                {orders.map((order) => (
-                  <tr key={order.id} className="hover:bg-gray-50">
+                {orders.map((order, index) => (
+                  <tr key={order.id ?? index} className="hover:bg-gray-50">
                     <td className="px-5 py-4 font-semibold text-gray-800">
                       {order.order_number || `#${order.id}`}
                     </td>
@@ -325,6 +522,7 @@ export default function Orders() {
                       <p className="font-medium text-gray-800">
                         {order.user?.name || "-"}
                       </p>
+
                       <p className="text-xs text-gray-400">
                         {order.user?.email || ""}
                       </p>
@@ -346,7 +544,7 @@ export default function Orders() {
 
                     <td className="px-5 py-4">
                       <select
-                        value={order.status}
+                        value={order.status || ""}
                         disabled={
                           updatingId !== null ||
                           order.status === "cancelled" ||
@@ -395,7 +593,13 @@ export default function Orders() {
 
             <div className="flex gap-2">
               <button
-                onClick={() => fetchOrders(currentPage - 1)}
+                onClick={() =>
+                  fetchOrders(currentPage - 1, {
+                    search,
+                    status,
+                    paymentStatus,
+                  })
+                }
                 disabled={currentPage <= 1 || loading}
                 className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -403,7 +607,13 @@ export default function Orders() {
               </button>
 
               <button
-                onClick={() => fetchOrders(currentPage + 1)}
+                onClick={() =>
+                  fetchOrders(currentPage + 1, {
+                    search,
+                    status,
+                    paymentStatus,
+                  })
+                }
                 disabled={currentPage >= lastPage || loading}
                 className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
               >

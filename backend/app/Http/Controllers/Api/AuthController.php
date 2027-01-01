@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\RegisterRequest;
+use App\Http\Requests\LoginRequest;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,13 +15,9 @@ use Illuminate\Support\Str;
 class AuthController extends Controller
 {
     // Register a new user
-    public function register(Request $request)
+    public function register(RegisterRequest $request)
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:8', 'confirmed'],
-        ]);
+        $validated = $request->validated();
 
         $user = DB::transaction(function () use ($validated) {
 
@@ -44,19 +42,16 @@ class AuthController extends Controller
     }
 
     // Login user
-    public function login(Request $request)
+    public function login(LoginRequest $request)
     {
-        $validated = $request->validate([
-            'email' => ['required', 'email'],
-            'password' => ['required', 'string'],
-        ]);
+        $validated = $request->validated();
 
         $email = Str::lower($validated['email']);
 
         // Create unique rate limit key
         $key = $email . '|' . $request->ip();
 
-        // Check login attempts , if it exceeds more than 5 then it show 429 too many request
+        // Check login attempts
         if (RateLimiter::tooManyAttempts($key, 5)) {
             return response()->json([
                 'success' => false,
@@ -65,11 +60,10 @@ class AuthController extends Controller
         }
 
         $user = User::where('email', $email)->first();
-        
-        //if not users and not pwd in db then count in ratelimiter
+
+        // Check email and password
         if (!$user || !Hash::check($validated['password'], $user->password)) {
 
-            // Count failed login attempt
             RateLimiter::hit($key, 60);
 
             return response()->json([
@@ -78,10 +72,10 @@ class AuthController extends Controller
             ], 401);
         }
 
-        // reset rate limiter to "0" once login successful
+        // Reset rate limiter after successful login
         RateLimiter::clear($key);
 
-        // create a new token 
+        // Generate token
         $token = $user->createToken('ecommerce-app')->plainTextToken;
 
         return response()->json([
@@ -97,7 +91,6 @@ class AuthController extends Controller
     // Logout user
     public function logout(Request $request)
     {
-        // Delete the current token
         $token = $request->user()->currentAccessToken();
 
         if ($token && method_exists($token, 'delete')) {

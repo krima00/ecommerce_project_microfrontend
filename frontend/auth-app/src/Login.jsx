@@ -1,51 +1,92 @@
 import { useState } from "react";
-import axios from "axios";
+import { loginUser } from "./api/authApi";
 import { Link, useNavigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 
-const API_URL = "http://127.0.0.1:8000/api";
+import { getApiErrorMessage, getValidationErrors } from "./utils/apiError";
 
-function Login() {
+function Login({ isAdmin = false }) {
   const navigate = useNavigate();
-
-  // Check whether Login is running inside Admin App
-  const isAdminApp = window.location.port === "5005";
+  const { t } = useTranslation();
 
   const [formData, setFormData] = useState({
     email: "",
     password: "",
   });
 
+  const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
+  // Handle input changes
   const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
+    const { name, value } = e.target;
+
+    setFormData((prev) => ({
+      ...prev,
+      [name]: value,
+    }));
+
+    setErrors((prev) => ({
+      ...prev,
+      [name]: "",
+    }));
+
+    setError("");
   };
 
+  // Validate form
+  const validateForm = () => {
+    const newErrors = {};
+
+    const email = formData.email.trim();
+
+    if (!email) {
+      newErrors.email = "Email is required.";
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      newErrors.email = "Please enter a valid email address.";
+    }
+
+    if (!formData.password) {
+      newErrors.password = "Password is required.";
+    }
+
+    setErrors(newErrors);
+
+    return Object.keys(newErrors).length === 0;
+  };
+
+  // Submit login form
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    setLoading(true);
     setError("");
     setSuccess("");
+    setErrors({});
+
+    if (!validateForm()) {
+      return;
+    }
+
+    setLoading(true);
 
     try {
-      const response = await axios.post(`${API_URL}/login`, formData, {
-        headers: {
-          Accept: "application/json",
-        },
+      const response = await loginUser({
+        email: formData.email.trim(),
+        password: formData.password,
       });
 
-      const token = response.data.data.token;
-      const user = response.data.data.user;
+      const token = response.data?.data?.token;
+      const user = response.data?.data?.user;
 
-      // Admin App: allow only admin users
-      if (isAdminApp && !user.is_admin) {
-        setError("Access denied. Admin account required.");
+      if (!token || !user) {
+        throw new Error("Invalid login response.");
+      }
+
+      // Allow only admin users in Admin App
+      if (isAdmin && !user.is_admin) {
+        setError("You are not authorized to access the admin panel.");
         return;
       }
 
@@ -55,18 +96,25 @@ function Login() {
 
       window.dispatchEvent(new Event("auth-change"));
 
-      setSuccess("Login successful!");
+      setSuccess(t("authMessages.loginSuccess"));
 
       // Redirect based on application
-      if (isAdminApp) {
+      if (isAdmin) {
         navigate("/");
       } else {
         navigate("/cart");
       }
-    } catch (error) {
-      setError(
-        error.response?.data?.message || "Login failed. Please try again.",
-      );
+    } catch (err) {
+      // Get general API error message
+      setError(getApiErrorMessage(err, t("authErrors.loginFailed")));
+
+      // Get Laravel validation errors
+      const validationErrors = getValidationErrors(err);
+
+      setErrors({
+        email: validationErrors.email?.[0] || "",
+        password: validationErrors.password?.[0] || "",
+      });
     } finally {
       setLoading(false);
     }
@@ -76,11 +124,11 @@ function Login() {
     <div className="flex min-h-[80vh] items-center justify-center p-6">
       <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-lg">
         <h1 className="mb-2 text-center text-3xl font-bold text-violet-700">
-          Welcome Back
+          {t("authPage.welcomeBack")}
         </h1>
 
         <p className="mb-6 text-center text-gray-500">
-          {isAdminApp ? "Login to Admin Panel" : "Login to your account"}
+          {isAdmin ? "Admin Login" : t("authPage.accountLogin")}
         </p>
 
         {error && (
@@ -95,49 +143,63 @@ function Login() {
           </p>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="mb-4">
-            <label className="mb-2 block font-medium">Email Address</label>
+            <label className="mb-2 block font-medium">
+              {t("authPage.email")}
+            </label>
 
             <input
               type="email"
               name="email"
               value={formData.email}
               onChange={handleChange}
-              placeholder="Enter your email"
-              required
-              className="w-full rounded-lg border p-3 outline-none focus:border-violet-600"
+              placeholder={t("authPage.emailPlaceholder")}
+              className={`w-full rounded-lg border p-3 outline-none focus:border-violet-600 ${
+                errors.email ? "border-red-500" : ""
+              }`}
             />
+
+            {errors.email && (
+              <p className="mt-1 text-sm text-red-600">{errors.email}</p>
+            )}
           </div>
 
           <div className="mb-6">
-            <label className="mb-2 block font-medium">Password</label>
+            <label className="mb-2 block font-medium">
+              {t("authPage.password")}
+            </label>
 
             <input
               type="password"
               name="password"
               value={formData.password}
               onChange={handleChange}
-              placeholder="Enter your password"
-              required
-              className="w-full rounded-lg border p-3 outline-none focus:border-violet-600"
+              placeholder={t("authPage.passwordPlaceholder")}
+              className={`w-full rounded-lg border p-3 outline-none focus:border-violet-600 ${
+                errors.password ? "border-red-500" : ""
+              }`}
             />
+
+            {errors.password && (
+              <p className="mt-1 text-sm text-red-600">{errors.password}</p>
+            )}
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-violet-700 p-3 font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+            className="w-full rounded-lg bg-violet-700 p-3 font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? "Logging in..." : "Login"}
+            {loading ? t("authPage.loggingIn") : t("authPage.login")}
           </button>
         </form>
 
-        {!isAdminApp && (
+        {!isAdmin && (
           <p className="mt-6 text-center text-gray-600">
-            Don't have an account?{" "}
+            {t("authPage.noAccount")}{" "}
             <Link to="/register" className="font-semibold text-violet-700">
-              Register
+              {t("authPage.register")}
             </Link>
           </p>
         )}

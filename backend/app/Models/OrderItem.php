@@ -5,6 +5,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
 class OrderItem extends Model
 {
     protected $fillable = [
@@ -35,5 +37,11 @@ class OrderItem extends Model
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
+    }
+
+    // An order item can have multiple return requests
+    public function returnRequestItems(): HasMany
+    {
+        return $this->hasMany(ReturnRequestItem::class);
     }
 }

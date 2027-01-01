@@ -10,7 +10,8 @@ function Sidebar() {
     { name: "Categories", path: "/categories", icon: "📁" },
     { name: "Customers", path: "/customers", icon: "👥" },
     { name: "Payments", path: "/payments", icon: "💳" },
-    { name: "Sales Report", path: "/sales-report", icon: "💳" },
+    { name: "Sales Report", path: "/sales-report", icon: "📈" },
+    { name: "Return Requests", path: "/return-requests", icon: "↩️" },
   ];
 
   return (

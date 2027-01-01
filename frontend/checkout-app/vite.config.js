@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { federation } from "@module-federation/vite";
@@ -17,9 +17,17 @@ export default defineConfig({
         "./Orders": "./src/Orders.jsx",
         "./OrderDetails": "./src/OrderDetails.jsx",
         "./PaymentHistory": "./src/PaymentHistory.jsx",
+        "./ReturnRequests": "./src/ReturnRequests.jsx",
       },
 
-      shared: ["react", "react-dom", "react-router-dom"],
+      shared: {
+        react: { singleton: true },
+        "react-dom": { singleton: true },
+        "react-router-dom": { singleton: true },
+        i18next: { singleton: true },
+        "react-i18next": { singleton: true },
+      },
+
       dts: false,
     }),
   ],
@@ -35,5 +43,12 @@ export default defineConfig({
 
   build: {
     target: "chrome89",
+  },
+
+  test: {
+    environment: "jsdom",
+    setupFiles: "./src/tests/setup.js",
+    globals: true,
+    clearMocks: true,
   },
 });

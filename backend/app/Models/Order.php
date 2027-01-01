@@ -66,4 +66,16 @@ class Order extends Model
     {
         return $this->hasOne(Payment::class);
     }
+
+    // An order can have multiple product reviews
+    public function reviews(): HasMany
+    {
+        return $this->hasMany(ProductReview::class);
+    }
+
+    // An order can have multiple return requests
+    public function returnRequests(): HasMany
+    {
+        return $this->hasMany(ReturnRequest::class);
+    }
 }

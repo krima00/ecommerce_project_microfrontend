@@ -3,6 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreCartRequest;
+use App\Http\Requests\UpdateCartRequest;
+use App\Http\Resources\CartItemResource;
+use App\Http\Resources\ProductResource;
 use App\Models\Product;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,33 +15,26 @@ use Illuminate\Validation\ValidationException;
 class CartController extends Controller
 {
     // Add a product to the user's cart
-    public function store(Request $request)
+    public function store(StoreCartRequest $request)
     {
-        $validated = $request->validate([
-            'product_id' => ['required', 'integer', 'exists:products,id'],
-            'quantity' => ['required', 'integer', 'min:1'],
-        ]);
+        $validated = $request->validated();
 
         $user = $request->user();
 
         $cartItem = DB::transaction(function () use ($user, $validated) {
 
-            // Lock user to prevent duplicate cart creation
             $user = $user->newQuery()
                 ->whereKey($user->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Create cart if it does not exist
             $cart = $user->cart()->firstOrCreate([]);
 
-            // Lock cart
             $cart = $cart->newQuery()
                 ->whereKey($cart->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Lock product
             $product = Product::whereKey($validated['product_id'])
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -48,7 +45,6 @@ class CartController extends Controller
                 ]);
             }
 
-            // Find and lock existing cart item
             $cartItem = $cart->items()
                 ->where('product_id', $product->id)
                 ->lockForUpdate()
@@ -58,14 +54,12 @@ class CartController extends Controller
 
             $newQuantity = $currentQuantity + $validated['quantity'];
 
-            // Check available stock
             if ($newQuantity > $product->stock) {
                 throw ValidationException::withMessages([
                     'quantity' => ['Not enough stock available.'],
                 ]);
             }
 
-            // Update existing item or create new item
             if ($cartItem) {
                 $cartItem->update([
                     'quantity' => $newQuantity,
@@ -81,10 +75,12 @@ class CartController extends Controller
 
         }, 3);
 
+        $cartItem->load('product');
+
         return response()->json([
             'success' => true,
             'message' => 'Product added to cart successfully.',
-            'data' => $cartItem->load('product'),
+            'data' => new CartItemResource($cartItem),
         ], 201);
     }
 
@@ -108,7 +104,6 @@ class CartController extends Controller
         }
 
         // Calculate total using paise
-        // convert rs to paisa
         $totalPaise = 0;
 
         foreach ($cart->items as $item) {
@@ -118,13 +113,12 @@ class CartController extends Controller
 
             $totalPaise += $unitPricePaise * $item->quantity;
         }
-        
-        //at end of total convert paisa to rs
+
         return response()->json([
             'success' => true,
             'message' => 'Cart retrieved successfully.',
             'data' => [
-                'items' => $cart->items,
+                'items' => CartItemResource::collection($cart->items),
                 'total' => number_format(
                     $totalPaise / 100,
                     2,
@@ -136,28 +130,23 @@ class CartController extends Controller
     }
 
     // Update product quantity
-    public function update(Request $request, int $itemId)
+    public function update(UpdateCartRequest $request, int $itemId)
     {
-        $validated = $request->validate([
-            'quantity' => ['required', 'integer', 'min:1'],
-        ]);
+        $validated = $request->validated();
 
         $user = $request->user();
 
         $cartItem = DB::transaction(function () use ($user, $itemId, $validated) {
 
-            // Lock customer's cart
             $cart = $user->cart()
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Find and lock cart item
             $cartItem = $cart->items()
                 ->whereKey($itemId)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Lock product
             $product = Product::whereKey($cartItem->product_id)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -168,14 +157,12 @@ class CartController extends Controller
                 ]);
             }
 
-            // Check available stock
             if ($validated['quantity'] > $product->stock) {
                 throw ValidationException::withMessages([
                     'quantity' => ['Not enough stock available.'],
                 ]);
             }
 
-            // Update quantity
             $cartItem->update([
                 'quantity' => $validated['quantity'],
             ]);
@@ -184,10 +171,12 @@ class CartController extends Controller
 
         }, 3);
 
+        $cartItem->load('product');
+
         return response()->json([
             'success' => true,
             'message' => 'Cart quantity updated successfully.',
-            'data' => $cartItem->load('product'),
+            'data' => new CartItemResource($cartItem),
         ]);
     }
 
@@ -196,19 +185,16 @@ class CartController extends Controller
     {
         DB::transaction(function () use ($request, $itemId) {
 
-            // Lock customer's cart
             $cart = $request->user()
                 ->cart()
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Find and lock cart item
             $cartItem = $cart->items()
                 ->whereKey($itemId)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Delete cart item
             $cartItem->delete();
 
         }, 3);

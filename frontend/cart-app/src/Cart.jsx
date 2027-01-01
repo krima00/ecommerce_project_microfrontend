@@ -1,76 +1,94 @@
-import { useEffect, useState } from "react";
-import axios from "axios";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+
 import ConfirmDialog from "../../shared/ConfirmDialog";
 
-const API_URL = "http://127.0.0.1:8000/api";
+import { getCart, updateCartItem, removeCartItem } from "./api/cartApi";
+
+import { getApiErrorMessage } from "./utils/apiError";
 
 function Cart() {
+  const { t } = useTranslation();
+
   const [cartItems, setCartItems] = useState([]);
   const [total, setTotal] = useState("0.00");
+
   const [loading, setLoading] = useState(true);
+
   const [updatingItems, setUpdatingItems] = useState([]);
   const [removingItems, setRemovingItems] = useState([]);
+
   const [selectedItemId, setSelectedItemId] = useState(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
+
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const getHeaders = () => ({
-    Authorization: `Bearer ${localStorage.getItem("auth_token")}`,
-    Accept: "application/json",
-  });
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
 
-  const fetchCart = async () => {
+  // Get cart items
+  const fetchCart = useCallback(async () => {
     try {
       setError("");
 
-      const response = await axios.get(`${API_URL}/cart`, {
-        headers: getHeaders(),
-      });
+      const response = await getCart();
 
-      const data = response.data.data;
+      const data = response?.data || {};
 
-      setCartItems(data.items || []);
+      setCartItems(Array.isArray(data.items) ? data.items : []);
       setTotal(data.total ?? "0.00");
     } catch (error) {
       console.error("Cart error:", error);
 
       if (error.response?.status === 401) {
-        setError("Please login to view your cart.");
+        setError(t("cartErrors.login"));
       } else {
-        setError(error.response?.data?.message || "Unable to load cart.");
+        setError(getApiErrorMessage(error, t("cartErrors.load")));
       }
     } finally {
       setLoading(false);
     }
-  };
+  }, [t]);
 
+  // Update quantity with validation
   const updateQuantity = async (itemId, quantity, stock) => {
-    if (quantity < 1) return;
+    const validQuantity = Number(quantity);
+    const validStock = Number(stock);
 
-    if (quantity > stock) {
-      setMessage(`Only ${stock} items are available in stock.`);
+    if (!Number.isInteger(validQuantity) || validQuantity < 1) {
+      setMessage(
+        t("cartErrors.invalidQuantity", "Please enter a valid quantity."),
+      );
       return;
     }
 
-    if (updatingItems.includes(itemId)) return;
+    if (!Number.isInteger(validStock) || validStock < 0) {
+      setMessage(t("cartErrors.invalidStock", "Invalid product stock."));
+      return;
+    }
+
+    if (validQuantity > validStock) {
+      setMessage(t("cartMessages.stock", { count: validStock }));
+      return;
+    }
+
+    if (updatingItems.includes(itemId) || removingItems.includes(itemId)) {
+      return;
+    }
 
     try {
       setMessage("");
       setUpdatingItems((prev) => [...prev, itemId]);
 
-      await axios.put(
-        `${API_URL}/cart/items/${itemId}`,
-        { quantity },
-        { headers: getHeaders() },
-      );
+      await updateCartItem(itemId, validQuantity);
 
       await fetchCart();
+
       window.dispatchEvent(new Event("cart-updated"));
     } catch (error) {
-      console.error(error);
+      console.error("Quantity update error:", error);
 
-      setMessage(error.response?.data?.message || "Unable to update quantity.");
+      setMessage(getApiErrorMessage(error, t("cartErrors.update")));
     } finally {
       setUpdatingItems((prev) => prev.filter((id) => id !== itemId));
     }
@@ -78,7 +96,9 @@ function Cart() {
 
   // Open remove confirmation dialog
   const confirmRemoveItem = (itemId) => {
-    if (removingItems.includes(itemId)) return;
+    if (removingItems.includes(itemId) || updatingItems.includes(itemId)) {
+      return;
+    }
 
     setSelectedItemId(itemId);
     setShowRemoveDialog(true);
@@ -86,7 +106,11 @@ function Cart() {
 
   // Remove item after confirmation
   const removeItem = async () => {
-    if (selectedItemId === null || removingItems.includes(selectedItemId)) {
+    if (
+      selectedItemId === null ||
+      removingItems.includes(selectedItemId) ||
+      updatingItems.includes(selectedItemId)
+    ) {
       return;
     }
 
@@ -96,9 +120,7 @@ function Cart() {
       setMessage("");
       setRemovingItems((prev) => [...prev, itemId]);
 
-      await axios.delete(`${API_URL}/cart/items/${itemId}`, {
-        headers: getHeaders(),
-      });
+      await removeCartItem(itemId);
 
       setShowRemoveDialog(false);
       setSelectedItemId(null);
@@ -106,23 +128,52 @@ function Cart() {
       await fetchCart();
 
       window.dispatchEvent(new Event("cart-updated"));
-      setMessage("Product removed from cart.");
-    } catch (error) {
-      console.error(error);
 
-      setMessage(error.response?.data?.message || "Unable to remove product.");
+      setMessage(t("cartMessages.removed"));
+    } catch (error) {
+      console.error("Remove item error:", error);
+
+      setMessage(getApiErrorMessage(error, t("cartErrors.remove")));
     } finally {
       setRemovingItems((prev) => prev.filter((id) => id !== itemId));
     }
   };
 
+  // Close remove confirmation dialog
   const closeRemoveDialog = () => {
-    if (removingItems.includes(selectedItemId)) return;
+    if (selectedItemId !== null && removingItems.includes(selectedItemId)) {
+      return;
+    }
 
     setShowRemoveDialog(false);
     setSelectedItemId(null);
   };
 
+  // Checkout validation
+  const handleCheckout = () => {
+    if (checkoutLoading) return;
+
+    if (cartItems.length === 0) {
+      setMessage(t("cartErrors.empty", "Your cart is empty."));
+      return;
+    }
+
+    if (updatingItems.length > 0 || removingItems.length > 0) {
+      setMessage(
+        t(
+          "cartErrors.processing",
+          "Please wait until cart updates are complete.",
+        ),
+      );
+      return;
+    }
+
+    setCheckoutLoading(true);
+    window.location.href = "/checkout";
+  };
+
+  // Fetch cart when component loads
+  // Also listen for cart updates from other microfrontends
   useEffect(() => {
     fetchCart();
 
@@ -135,8 +186,9 @@ function Cart() {
     return () => {
       window.removeEventListener("cart-updated", handleCartUpdate);
     };
-  }, []);
+  }, [fetchCart]);
 
+  // Format price
   const formatPrice = (price) =>
     Number(price || 0).toLocaleString("en-IN", {
       minimumFractionDigits: 2,
@@ -148,7 +200,7 @@ function Cart() {
       <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-700" />
-          <p className="text-gray-600">Loading your cart...</p>
+          <p className="text-gray-600">{t("cartPage.loading")}</p>
         </div>
       </div>
     );
@@ -163,7 +215,7 @@ function Cart() {
           onClick={fetchCart}
           className="mt-4 rounded-lg bg-violet-700 px-5 py-2 text-white hover:bg-violet-800"
         >
-          Try Again
+          {t("cartPage.tryAgain")}
         </button>
       </div>
     );
@@ -175,18 +227,16 @@ function Cart() {
         <div className="text-6xl">🛒</div>
 
         <h1 className="mt-5 text-3xl font-bold text-gray-800">
-          Your Cart is Empty
+          {t("cartPage.empty")}
         </h1>
 
-        <p className="mt-3 text-gray-500">
-          Add some products to start shopping.
-        </p>
+        <p className="mt-3 text-gray-500">{t("cartPage.emptyDescription")}</p>
 
         <a
           href="/products"
           className="mt-6 rounded-lg bg-violet-700 px-6 py-3 text-white hover:bg-violet-800"
         >
-          Continue Shopping
+          {t("cartPage.continueShopping")}
         </a>
       </div>
     );
@@ -197,16 +247,14 @@ function Cart() {
       <div className="mx-auto max-w-7xl">
         <div className="mb-8">
           <p className="text-sm font-semibold uppercase tracking-widest text-violet-600">
-            Your Shopping
+            {t("cartPage.shopping")}
           </p>
 
           <h1 className="mt-2 text-3xl font-bold text-gray-900">
-            Shopping Cart
+            {t("cartPage.title")}
           </h1>
 
-          <p className="mt-2 text-gray-500">
-            Review your products before checkout.
-          </p>
+          <p className="mt-2 text-gray-500">{t("cartPage.description")}</p>
         </div>
 
         {message && (
@@ -219,9 +267,12 @@ function Cart() {
           <div className="space-y-4 lg:col-span-2">
             {cartItems.map((item) => {
               const product = item.product || {};
+
               const isUpdating = updatingItems.includes(item.id);
               const isRemoving = removingItems.includes(item.id);
+
               const stock = Number(product.stock || 0);
+              const quantity = Number(item.quantity || 0);
 
               return (
                 <div
@@ -239,7 +290,7 @@ function Cart() {
 
                   <div className="min-w-0 flex-1">
                     <h2 className="text-lg font-bold text-gray-900">
-                      {product.name || "Product"}
+                      {product.name || t("cartPage.product")}
                     </h2>
 
                     <p className="mt-2 font-bold text-violet-700">
@@ -247,35 +298,31 @@ function Cart() {
                     </p>
 
                     <p className="mt-1 text-sm text-gray-500">
-                      Available stock: {stock}
+                      {t("cartPage.availableStock", { count: stock })}
                     </p>
 
                     <div className="mt-4 flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() =>
-                          updateQuantity(item.id, item.quantity - 1, stock)
+                          updateQuantity(item.id, quantity - 1, stock)
                         }
-                        disabled={
-                          item.quantity <= 1 || isUpdating || isRemoving
-                        }
+                        disabled={quantity <= 1 || isUpdating || isRemoving}
                         className="h-9 w-9 rounded-lg bg-gray-100 font-bold text-gray-700 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         -
                       </button>
 
                       <span className="min-w-6 text-center font-semibold">
-                        {item.quantity}
+                        {quantity}
                       </span>
 
                       <button
                         type="button"
                         onClick={() =>
-                          updateQuantity(item.id, item.quantity + 1, stock)
+                          updateQuantity(item.id, quantity + 1, stock)
                         }
-                        disabled={
-                          item.quantity >= stock || isUpdating || isRemoving
-                        }
+                        disabled={quantity >= stock || isUpdating || isRemoving}
                         className="h-9 w-9 rounded-lg bg-gray-100 font-bold text-gray-700 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         +
@@ -283,7 +330,7 @@ function Cart() {
 
                       {isUpdating && (
                         <span className="text-xs text-gray-500">
-                          Updating...
+                          {t("cartPage.updating")}
                         </span>
                       )}
                     </div>
@@ -291,10 +338,7 @@ function Cart() {
 
                   <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end">
                     <p className="font-bold text-gray-900">
-                      ₹
-                      {formatPrice(
-                        Number(product.price || 0) * Number(item.quantity || 0),
-                      )}
+                      ₹{formatPrice(Number(product.price || 0) * quantity)}
                     </p>
 
                     <button
@@ -303,7 +347,9 @@ function Cart() {
                       disabled={isRemoving || isUpdating}
                       className="text-sm font-semibold text-red-600 hover:text-red-800 disabled:opacity-50"
                     >
-                      {isRemoving ? "Removing..." : "Remove"}
+                      {isRemoving
+                        ? t("cartPage.removing")
+                        : t("cartPage.remove")}
                     </button>
                   </div>
                 </div>
@@ -313,56 +359,64 @@ function Cart() {
 
           <aside className="h-fit rounded-2xl border border-gray-200 bg-white p-6 shadow-sm lg:sticky lg:top-6">
             <h2 className="mb-6 text-xl font-bold text-gray-900">
-              Order Summary
+              {t("cartPage.summary")}
             </h2>
 
             <div className="flex justify-between text-sm text-gray-600">
-              <span>Subtotal</span>
+              <span>{t("cartPage.subtotal")}</span>
+
               <span className="font-semibold text-gray-900">
                 ₹{formatPrice(total)}
               </span>
             </div>
 
             <p className="mt-2 text-xs text-gray-500">
-              Shipping charges are calculated during checkout.
+              {t("cartPage.shippingNote")}
             </p>
 
             <div className="my-5 border-t border-dashed border-gray-200" />
 
             <div className="flex justify-between text-lg font-bold">
-              <span>Total</span>
+              <span>{t("cartPage.total")}</span>
+
               <span className="text-violet-700">₹{formatPrice(total)}</span>
             </div>
 
             <button
               type="button"
-              onClick={() => (window.location.href = "/checkout")}
-              className="mt-6 w-full rounded-xl bg-violet-700 p-4 font-semibold text-white transition hover:bg-violet-800"
+              onClick={handleCheckout}
+              disabled={
+                checkoutLoading ||
+                updatingItems.length > 0 ||
+                removingItems.length > 0
+              }
+              className="mt-6 w-full rounded-xl bg-violet-700 p-4 font-semibold text-white transition hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Proceed to Checkout →
+              {checkoutLoading
+                ? t("cartPage.loading")
+                : `${t("cartPage.checkout")} →`}
             </button>
 
             <a
               href="/products"
               className="mt-4 block text-center text-sm font-medium text-violet-700 hover:underline"
             >
-              Continue Shopping
+              {t("cartPage.continueShopping")}
             </a>
 
             <p className="mt-5 text-center text-xs text-gray-500">
-              🔒 Secure checkout
+              🔒 {t("cartPage.secureCheckout")}
             </p>
           </aside>
         </div>
       </div>
 
-      {/* Shared Confirmation Dialog */}
       <ConfirmDialog
         isOpen={showRemoveDialog}
-        title="Remove Product?"
-        message="Are you sure you want to remove this product from your cart?"
-        confirmText="Yes, Remove"
-        cancelText="Keep Product"
+        title={t("cartPage.removeTitle")}
+        message={t("cartPage.removeMessage")}
+        confirmText={t("cartPage.confirmRemove")}
+        cancelText={t("cartPage.keepProduct")}
         onConfirm={removeItem}
         onClose={closeRemoveDialog}
         loading={

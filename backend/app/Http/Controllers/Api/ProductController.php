@@ -3,55 +3,26 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\ProductIndexRequest;
+use App\Http\Requests\StoreProductRequest;
+use App\Http\Requests\UpdateProductRequest;
+use App\Http\Resources\ProductResource;
 use App\Models\Product;
-use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 
 class ProductController extends Controller
 {
-    // Customer: Get active products with search and filters
-    public function index(Request $request)
+    // Display products with filters
+    public function index(ProductIndexRequest $request)
     {
-        $validated = $request->validate([
-            'category' => [
-                'sometimes',
-                'required',
-                'string',
-                'exists:categories,slug',
-            ],
-            'search' => [
-                'sometimes',
-                'nullable',
-                'string',
-                'max:255',
-            ],
-            'min_price' => [
-                'sometimes',
-                'nullable',
-                'numeric',
-                'min:0',
-            ],
-            'max_price' => [
-                'sometimes',
-                'nullable',
-                'numeric',
-                'min:0',
-                'gte:min_price',
-            ],
-            'per_page' => [
-                'sometimes',
-                'integer',
-                'min:1',
-                'max:50',
-            ],
-        ]);
+        $validated = $request->validated();
 
         $perPage = $validated['per_page'] ?? 12;
 
         $products = Product::with('category')
+            ->withAvg('reviews', 'rating')
+            ->withCount('reviews')
             ->where('is_active', true)
 
-            // Filter by category
             ->when(
                 $validated['category'] ?? null,
                 function ($query, $category) {
@@ -61,7 +32,6 @@ class ProductController extends Controller
                 }
             )
 
-            // Search by product name
             ->when(
                 $validated['search'] ?? null,
                 function ($query, $search) {
@@ -69,7 +39,6 @@ class ProductController extends Controller
                 }
             )
 
-            // Minimum price filter
             ->when(
                 $validated['min_price'] ?? null,
                 function ($query, $minPrice) {
@@ -77,7 +46,6 @@ class ProductController extends Controller
                 }
             )
 
-            // Maximum price filter
             ->when(
                 $validated['max_price'] ?? null,
                 function ($query, $maxPrice) {
@@ -88,10 +56,24 @@ class ProductController extends Controller
             ->latest()
             ->paginate($perPage);
 
+        // Format rating fields
+        $products->getCollection()->transform(function ($product) {
+            $product->average_rating = round(
+                $product->reviews_avg_rating ?? 0,
+                1
+            );
+
+            $product->reviews_count = $product->reviews_count ?? 0;
+
+            unset($product->reviews_avg_rating);
+
+            return $product;
+        });
+
         return response()->json([
             'success' => true,
             'message' => 'Products retrieved successfully.',
-            'data' => $products->items(),
+            'data' => ProductResource::collection($products->getCollection()),
             'pagination' => [
                 'current_page' => $products->currentPage(),
                 'last_page' => $products->lastPage(),
@@ -101,12 +83,16 @@ class ProductController extends Controller
         ]);
     }
 
-    // Admin: Get all products
-    public function adminIndex(Request $request)
+    // Admin: Display all products
+    public function adminIndex()
     {
         $products = Product::with('category')
             ->latest()
             ->paginate(10);
+
+        $products->getCollection()->transform(function ($product) {
+            return (new ProductResource($product))->resolve();
+        });
 
         return response()->json([
             'success' => true,
@@ -116,54 +102,32 @@ class ProductController extends Controller
     }
 
     // Admin: Create product
-    public function store(Request $request)
+    public function store(StoreProductRequest $request)
     {
-        $validated = $request->validate([
-            'category_id' => ['required', 'exists:categories,id'],
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => ['required', 'string', 'max:255', 'unique:products,slug'],
-            'description' => ['nullable', 'string'],
-            'price' => ['required', 'numeric', 'min:0'],
-            'image_url' => ['nullable', 'url', 'max:2048'],
-            'stock' => ['required', 'integer', 'min:0'],
-            'is_active' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $product = Product::create($validated);
 
         return response()->json([
             'success' => true,
             'message' => 'Product created successfully.',
-            'data' => $product->load('category'),
+            'data' => new ProductResource($product->load('category')),
         ], 201);
     }
 
     // Admin: Update product
-    public function update(Request $request, $id)
+    public function update(UpdateProductRequest $request, $id)
     {
         $product = Product::findOrFail($id);
 
-        $validated = $request->validate([
-            'category_id' => ['required', 'exists:categories,id'],
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => [
-                'required',
-                'string',
-                'max:255',
-                Rule::unique('products', 'slug')->ignore($product->id),
-            ],
-            'description' => ['nullable', 'string'],
-            'price' => ['required', 'numeric', 'min:0'],
-            'image_url' => ['nullable', 'url', 'max:2048'],
-            'stock' => ['required', 'integer', 'min:0'],
-        ]);
+        $validated = $request->validated();
 
         $product->update($validated);
 
         return response()->json([
             'success' => true,
             'message' => 'Product updated successfully.',
-            'data' => $product->load('category'),
+            'data' => new ProductResource($product->load('category')),
         ]);
     }
 
@@ -179,7 +143,7 @@ class ProductController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Product status updated successfully.',
-            'data' => $product,
+            'data' => new ProductResource($product),
         ]);
     }
 
@@ -193,6 +157,31 @@ class ProductController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Product deleted successfully.',
+        ]);
+    }
+
+    // Display single product
+    public function show($id)
+    {
+        $product = Product::with('category')
+            ->withAvg('reviews', 'rating')
+            ->withCount('reviews')
+            ->where('is_active', true)
+            ->findOrFail($id);
+
+        $product->average_rating = round(
+            $product->reviews_avg_rating ?? 0,
+            1
+        );
+
+        $product->reviews_count = $product->reviews_count ?? 0;
+
+        unset($product->reviews_avg_rating);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Product retrieved successfully.',
+            'data' => new ProductResource($product),
         ]);
     }
 }

@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
-import ConfirmDialog from "../../shared/ConfirmDialog";
+import { useTranslation } from "react-i18next";
+import {
+  getAddresses,
+  getCheckoutCart,
+  addAddress,
+  placeOrder,
+} from "./api/checkoutApi";
 
-const API_URL = "http://127.0.0.1:8000/api";
+import { getApiErrorMessage, getValidationErrors } from "./utils/apiError";
+import ConfirmDialog from "../../shared/ConfirmDialog";
 
 const initialForm = {
   full_name: "",
@@ -16,6 +22,8 @@ const initialForm = {
 };
 
 function Checkout() {
+  const { t } = useTranslation();
+
   const [addresses, setAddresses] = useState([]);
   const [cartItems, setCartItems] = useState([]);
   const [selectedAddress, setSelectedAddress] = useState(null);
@@ -31,27 +39,11 @@ function Checkout() {
   const [order, setOrder] = useState(null);
   const [form, setForm] = useState(initialForm);
 
-  const getHeaders = () => ({
-    Authorization: `Bearer ${localStorage.getItem("auth_token")}`,
-    Accept: "application/json",
-  });
-
   const formatPrice = (price) =>
     Number(price || 0).toLocaleString("en-IN", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
-
-  const getApiErrors = (error) => {
-    const backendErrors = error.response?.data?.errors || {};
-    const formattedErrors = {};
-
-    Object.entries(backendErrors).forEach(([field, messages]) => {
-      formattedErrors[field] = Array.isArray(messages) ? messages[0] : messages;
-    });
-
-    return formattedErrors;
-  };
 
   // Fetch addresses and cart
   const fetchCheckoutData = async () => {
@@ -59,24 +51,19 @@ function Checkout() {
       setMessage("");
 
       const [addressResponse, cartResponse] = await Promise.all([
-        axios.get(`${API_URL}/addresses`, {
-          headers: getHeaders(),
-        }),
-        axios.get(`${API_URL}/cart`, {
-          headers: getHeaders(),
-        }),
+        getAddresses(),
+        getCheckoutCart(),
       ]);
 
-      const addressData = addressResponse.data.data || [];
-      const items = cartResponse.data.data.items || [];
+      const addressData = addressResponse.data || [];
+      const items = cartResponse.data?.items || [];
 
       setAddresses(addressData);
       setCartItems(items);
 
-      // Keep the selected address if it still exists.
       setSelectedAddress((current) => {
         const existingAddress = addressData.find(
-          (address) => address.id === current,
+          (address) => Number(address.id) === Number(current),
         );
 
         if (existingAddress) {
@@ -91,10 +78,7 @@ function Checkout() {
       });
     } catch (error) {
       console.error(error);
-
-      setMessage(
-        error.response?.data?.message || "Unable to load checkout details.",
-      );
+      setMessage(getApiErrorMessage(error, t("checkoutErrors.load")));
     } finally {
       setLoading(false);
     }
@@ -114,7 +98,7 @@ function Checkout() {
     };
   }, []);
 
-  // Address form input handling
+  // Handle address form inputs
   const handleChange = (e) => {
     const { name, value } = e.target;
     let updatedValue = value;
@@ -136,49 +120,96 @@ function Checkout() {
       ...previous,
       [name]: undefined,
     }));
+
+    setMessage("");
   };
 
-  // Address validation
+  // Validate address form
   const validateAddress = () => {
     const newErrors = {};
-    const nameRegex = /^[a-zA-Z\s]+$/;
 
-    if (!form.full_name.trim()) {
-      newErrors.full_name = "Full name is required.";
-    } else if (!nameRegex.test(form.full_name.trim())) {
-      newErrors.full_name = "Name should contain only letters.";
+    const nameRegex = /^[\p{L}\s.'-]+$/u;
+    const phoneRegex = /^[6-9]\d{9}$/;
+    const postalRegex = /^\d{6}$/;
+
+    const fullName = form.full_name.trim();
+    const addressLine1 = form.address_line1.trim();
+    const addressLine2 = form.address_line2.trim();
+    const city = form.city.trim();
+    const state = form.state.trim();
+    const country = form.country.trim();
+
+    // Full name
+    if (!fullName) {
+      newErrors.full_name = t(
+        "checkoutErrors.fullNameRequired",
+        "Full name is required.",
+      );
+    } else if (fullName.length < 2 || fullName.length > 100) {
+      newErrors.full_name = "Name must be between 2 and 100 characters.";
+    } else if (!nameRegex.test(fullName)) {
+      newErrors.full_name = t(
+        "checkoutErrors.nameLetters",
+        "Name can contain only letters and spaces.",
+      );
     }
 
-    if (!/^\d{10}$/.test(form.phone)) {
-      newErrors.phone = "Phone number must contain exactly 10 digits.";
+    // Indian mobile number
+    if (!phoneRegex.test(form.phone)) {
+      newErrors.phone = t(
+        "checkoutErrors.phone",
+        "Enter a valid 10-digit Indian mobile number starting with 6-9.",
+      );
     }
 
-    if (!form.address_line1.trim()) {
-      newErrors.address_line1 = "Address Line 1 is required.";
+    // Address Line 1
+    if (!addressLine1) {
+      newErrors.address_line1 = t(
+        "checkoutErrors.addressLine1",
+        "Address is required.",
+      );
+    } else if (addressLine1.length < 5 || addressLine1.length > 255) {
+      newErrors.address_line1 = "Address must be between 5 and 255 characters.";
     }
 
-    if (!form.address_line2.trim()) {
-      newErrors.address_line2 = "Address Line 2 is required.";
+    // Address Line 2 is optional
+    if (addressLine2.length > 255) {
+      newErrors.address_line2 = "Address Line 2 cannot exceed 255 characters.";
     }
 
-    if (!form.city.trim()) {
-      newErrors.city = "City is required.";
-    } else if (!nameRegex.test(form.city.trim())) {
-      newErrors.city = "City should contain only letters.";
+    // City
+    if (!city) {
+      newErrors.city = t("checkoutErrors.cityRequired", "City is required.");
+    } else if (!nameRegex.test(city)) {
+      newErrors.city = t(
+        "checkoutErrors.cityLetters",
+        "Enter a valid city name.",
+      );
     }
 
-    if (!form.state.trim()) {
-      newErrors.state = "State is required.";
-    } else if (!nameRegex.test(form.state.trim())) {
-      newErrors.state = "State should contain only letters.";
+    // State
+    if (!state) {
+      newErrors.state = t("checkoutErrors.stateRequired", "State is required.");
+    } else if (!nameRegex.test(state)) {
+      newErrors.state = t(
+        "checkoutErrors.stateLetters",
+        "Enter a valid state name.",
+      );
     }
 
-    if (!/^\d{6}$/.test(form.postal_code)) {
-      newErrors.postal_code = "Postal code must contain exactly 6 digits.";
+    // PIN code
+    if (!postalRegex.test(form.postal_code)) {
+      newErrors.postal_code = t(
+        "checkoutErrors.postalCode",
+        "Enter a valid 6-digit PIN code.",
+      );
     }
 
-    if (!form.country.trim()) {
-      newErrors.country = "Country is required.";
+    // Country
+    if (!country) {
+      newErrors.country = t("checkoutErrors.country", "Country is required.");
+    } else if (!nameRegex.test(country)) {
+      newErrors.country = "Enter a valid country name.";
     }
 
     setErrors(newErrors);
@@ -189,6 +220,9 @@ function Checkout() {
   // Add address
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (savingAddress) return;
+
     setMessage("");
 
     if (!validateAddress()) return;
@@ -200,30 +234,27 @@ function Checkout() {
         Object.entries(form).map(([key, value]) => [key, value.trim()]),
       );
 
-      const response = await axios.post(`${API_URL}/addresses`, addressData, {
-        headers: getHeaders(),
-      });
+      const response = await addAddress(addressData);
 
       const responseData = response.data.data;
       const createdAddress = responseData?.address || responseData;
 
-      setMessage("Address added successfully.");
+      setMessage(t("checkoutMessages.addressAdded"));
       setErrors({});
       setShowForm(false);
       setForm(initialForm);
 
       await fetchCheckoutData();
 
-      // Select newly created address if API returns its ID.
       if (createdAddress?.id) {
         setSelectedAddress(createdAddress.id);
       }
     } catch (error) {
       console.error(error);
 
-      setMessage(error.response?.data?.message || "Unable to save address.");
+      setMessage(getApiErrorMessage(error, t("checkoutErrors.save")));
 
-      setErrors(getApiErrors(error));
+      setErrors(getValidationErrors(error));
     } finally {
       setSavingAddress(false);
     }
@@ -246,17 +277,19 @@ function Checkout() {
 
   // Open order confirmation dialog
   const handlePlaceOrder = () => {
+    if (placingOrder) return;
+
     if (!selectedAddress) {
-      setMessage("Please select a delivery address.");
+      setMessage(t("checkoutErrors.selectAddress"));
       return;
     }
 
     if (cartItems.length === 0) {
-      setMessage("Your cart is empty.");
+      setMessage(t("checkoutErrors.emptyCart"));
       return;
     }
 
-    if (placingOrder || showForm) return;
+    if (showForm) return;
 
     setMessage("");
     setErrors({});
@@ -265,34 +298,54 @@ function Checkout() {
 
   // Place order after confirmation
   const confirmPlaceOrder = async () => {
-    if (placingOrder) return;
+  if (placingOrder) return;
 
-    try {
-      setPlacingOrder(true);
-      setMessage("");
-      setErrors({});
+  if (!selectedAddress || cartItems.length === 0) {
+    setShowOrderDialog(false);
+    setMessage(
+      !selectedAddress
+        ? t("checkoutErrors.selectAddress")
+        : t("checkoutErrors.emptyCart"),
+    );
+    return;
+  }
 
-      const response = await axios.post(
-        `${API_URL}/orders`,
-        { address_id: selectedAddress },
-        { headers: getHeaders() },
-      );
+  try {
+    setPlacingOrder(true);
+    setMessage("");
+    setErrors({});
 
-      setOrder(response.data.data);
-      setCartItems([]);
-      setShowOrderDialog(false);
+    const response = await placeOrder(selectedAddress);
 
-      window.dispatchEvent(new Event("cart-updated"));
-    } catch (error) {
-      console.error(error);
+    console.log("Place Order Response:", response);
 
-      setMessage(error.response?.data?.message || "Unable to place order.");
+    const orderData =
+      response?.data?.order ||
+      response?.data ||
+      response?.order ||
+      response;
 
-      setErrors(getApiErrors(error));
-    } finally {
-      setPlacingOrder(false);
+    if (!orderData?.id) {
+      throw new Error("Order was placed, but order details were not returned.");
     }
-  };
+
+    setOrder(orderData);
+    setCartItems([]);
+    setShowOrderDialog(false);
+
+    window.dispatchEvent(new Event("cart-updated"));
+  } catch (error) {
+    console.error(error);
+
+    setMessage(
+      getApiErrorMessage(error, t("checkoutErrors.placeOrder")),
+    );
+
+    setErrors(getValidationErrors(error));
+  } finally {
+    setPlacingOrder(false);
+  }
+};
 
   const inputClass =
     "w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm outline-none transition placeholder:text-gray-400 focus:border-violet-500 focus:bg-white focus:ring-2 focus:ring-violet-100";
@@ -303,7 +356,7 @@ function Checkout() {
         <div className="text-center">
           <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-700" />
           <p className="font-medium text-gray-600">
-            Preparing your checkout...
+            {t("checkoutPage.loading")}
           </p>
         </div>
       </div>
@@ -320,39 +373,45 @@ function Checkout() {
           </div>
 
           <p className="mt-6 text-sm font-semibold uppercase tracking-widest text-green-600">
-            Order Confirmed
+            {t("checkoutPage.orderConfirmed")}
           </p>
 
           <h1 className="mt-2 text-3xl font-bold text-gray-900">
-            Thank you for your order!
+            {t("checkoutPage.thankYou")}
           </h1>
 
-          <p className="mt-3 text-gray-500">
-            Your order has been successfully placed.
-          </p>
+          <p className="mt-3 text-gray-500">{t("checkoutPage.orderSuccess")}</p>
 
           <div className="mt-8 space-y-4 rounded-2xl border border-gray-200 bg-gray-50 p-6 text-left">
             <div className="flex justify-between gap-4">
-              <span className="text-gray-500">Order Number</span>
+              <span className="text-gray-500">
+                {t("checkoutPage.orderNumber")}
+              </span>
               <span className="font-semibold text-gray-900">
                 {order.order_number}
               </span>
             </div>
 
             <div className="flex justify-between gap-4">
-              <span className="text-gray-500">Total Amount</span>
+              <span className="text-gray-500">
+                {t("checkoutPage.totalAmount")}
+              </span>
               <span className="font-bold text-violet-700">
                 ₹{formatPrice(order.total_amount)}
               </span>
             </div>
 
             <div className="flex justify-between gap-4">
-              <span className="text-gray-500">Payment Method</span>
-              <span className="font-medium">Cash on Delivery</span>
+              <span className="text-gray-500">
+                {t("checkoutPage.paymentMethod")}
+              </span>
+              <span className="font-medium">{t("checkoutPage.cod")}</span>
             </div>
 
             <div className="flex justify-between gap-4">
-              <span className="text-gray-500">Payment Status</span>
+              <span className="text-gray-500">
+                {t("checkoutPage.paymentStatus")}
+              </span>
               <span className="font-semibold capitalize text-yellow-700">
                 {order.payment?.payment_status || "Pending"}
               </span>
@@ -363,14 +422,14 @@ function Checkout() {
             href="/orders"
             className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-violet-700 px-6 py-4 font-semibold text-white hover:bg-violet-800"
           >
-            View My Orders
+            {t("checkoutPage.viewOrders")}
           </a>
 
           <a
             href="/products"
             className="mt-4 inline-block text-sm font-medium text-violet-700 hover:underline"
           >
-            Continue Shopping
+            {t("checkoutPage.continueShopping")}
           </a>
         </div>
       </div>
@@ -382,24 +441,28 @@ function Checkout() {
       <div className="mx-auto max-w-7xl">
         <div className="mb-8">
           <p className="text-sm font-semibold uppercase tracking-widest text-violet-600">
-            Almost There
+            {t("checkoutPage.almostThere")}
           </p>
 
           <h1 className="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">
-            Complete Your Order
+            {t("checkoutPage.title")}
           </h1>
 
           <p className="mt-2 text-gray-500">
-            Review your delivery details and place your order.
+            {t(
+              "checkoutPage.description",
+              "Review your delivery details and place your order.",
+            )}
           </p>
         </div>
 
+        {/* Checkout Steps */}
         <div className="mb-8 flex items-center gap-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-violet-700 text-sm font-bold text-white">
             1
           </div>
           <span className="text-sm font-semibold text-violet-700">
-            Delivery
+            {t("checkoutPage.stepDelivery")}
           </span>
 
           <div className="h-px flex-1 bg-gray-200" />
@@ -407,7 +470,9 @@ function Checkout() {
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-violet-100 text-sm font-bold text-violet-700">
             2
           </div>
-          <span className="text-sm font-semibold text-gray-500">Payment</span>
+          <span className="text-sm font-semibold text-gray-500">
+            {t("checkoutPage.stepPayment")}
+          </span>
 
           <div className="h-px flex-1 bg-gray-200" />
 
@@ -415,7 +480,7 @@ function Checkout() {
             3
           </div>
           <span className="text-sm font-semibold text-gray-500">
-            Confirmation
+            {t("checkoutPage.stepConfirmation")}
           </span>
         </div>
 
@@ -433,40 +498,47 @@ function Checkout() {
                 <div>
                   <p className="text-sm font-medium text-violet-600">STEP 01</p>
                   <h2 className="mt-1 text-xl font-bold text-gray-900">
-                    Delivery Address
+                    {t("checkoutPage.deliveryAddress")}
                   </h2>
                   <p className="mt-1 text-sm text-gray-500">
-                    Where should we deliver your order?
+                    {t(
+                      "checkoutPage.deliveryDescription",
+                      "Where should we deliver your order?",
+                    )}
                   </p>
                 </div>
 
                 <button
                   type="button"
+                  disabled={savingAddress || placingOrder}
                   onClick={() => {
                     setShowForm((previous) => !previous);
                     setMessage("");
                     setErrors({});
                   }}
-                  className="rounded-xl border border-violet-200 px-4 py-2.5 text-sm font-semibold text-violet-700 hover:bg-violet-50"
+                  className="rounded-xl border border-violet-200 px-4 py-2.5 text-sm font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50"
                 >
-                  {showForm ? "Cancel" : "+ Add New Address"}
+                  {showForm
+                    ? t("common.cancel")
+                    : `+ ${t("checkoutPage.addAddress")}`}
                 </button>
               </div>
 
               {addresses.length === 0 && !showForm && (
                 <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-8 text-center">
                   <p className="font-medium text-gray-700">
-                    No delivery address found.
+                    {t("checkoutPage.noAddress")}
                   </p>
                   <p className="mt-1 text-sm text-gray-500">
-                    Please add an address to continue.
+                    {t("checkoutPage.addAddressMessage")}
                   </p>
                 </div>
               )}
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {addresses.map((address) => {
-                  const isSelected = selectedAddress === address.id;
+                  const isSelected =
+                    Number(selectedAddress) === Number(address.id);
 
                   return (
                     <label
@@ -494,7 +566,7 @@ function Checkout() {
 
                             {address.is_default && (
                               <span className="rounded-full bg-green-100 px-2 py-1 text-xs font-semibold text-green-700">
-                                Default
+                                {t("checkoutPage.default")}
                               </span>
                             )}
                           </div>
@@ -511,7 +583,7 @@ function Checkout() {
                           </p>
 
                           <p className="mt-3 text-sm font-medium text-gray-700">
-                            Phone: {address.phone}
+                            {t("checkoutPage.phoneLabel")} {address.phone}
                           </p>
                         </div>
                       </div>
@@ -534,20 +606,24 @@ function Checkout() {
                   className="mt-7 rounded-2xl border border-gray-200 bg-gray-50 p-5 sm:p-6"
                 >
                   <h3 className="mb-5 text-lg font-bold text-gray-900">
-                    Add New Delivery Address
+                    {t("checkoutPage.newAddress")}
                   </h3>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Full Name *
+                        {t("checkoutPage.fullName")} *
                       </label>
                       <input
                         type="text"
                         name="full_name"
                         value={form.full_name}
                         onChange={handleChange}
-                        placeholder="Enter full name"
+                        maxLength={100}
+                        placeholder={t(
+                          "checkoutPage.enterFullName",
+                          "Enter full name",
+                        )}
                         className={inputClass}
                       />
                       {fieldError("full_name")}
@@ -555,14 +631,17 @@ function Checkout() {
 
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Phone Number *
+                        {t("checkoutPage.phone")} *
                       </label>
                       <input
                         type="tel"
                         name="phone"
                         value={form.phone}
                         onChange={handleChange}
-                        placeholder="10 digit phone number"
+                        placeholder={t(
+                          "checkoutPage.phonePlaceholder",
+                          "10 digit phone number",
+                        )}
                         maxLength={10}
                         inputMode="numeric"
                         className={inputClass}
@@ -572,14 +651,18 @@ function Checkout() {
 
                     <div className="sm:col-span-2">
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Address Line 1 *
+                        {t("checkoutPage.addressLine1")} *
                       </label>
                       <input
                         type="text"
                         name="address_line1"
                         value={form.address_line1}
                         onChange={handleChange}
-                        placeholder="House number, street, area"
+                        maxLength={255}
+                        placeholder={t(
+                          "checkoutPage.addressLine1Placeholder",
+                          "House number, street, area",
+                        )}
                         className={inputClass}
                       />
                       {fieldError("address_line1")}
@@ -587,14 +670,18 @@ function Checkout() {
 
                     <div className="sm:col-span-2">
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Address Line 2 *
+                        {t("checkoutPage.addressLine2")} (Optional)
                       </label>
                       <input
                         type="text"
                         name="address_line2"
                         value={form.address_line2}
                         onChange={handleChange}
-                        placeholder="Landmark, apartment, area"
+                        maxLength={255}
+                        placeholder={t(
+                          "checkoutPage.addressLine2Placeholder",
+                          "Landmark, apartment, area",
+                        )}
                         className={inputClass}
                       />
                       {fieldError("address_line2")}
@@ -602,14 +689,15 @@ function Checkout() {
 
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        City *
+                        {t("checkoutPage.city")} *
                       </label>
                       <input
                         type="text"
                         name="city"
                         value={form.city}
                         onChange={handleChange}
-                        placeholder="City"
+                        maxLength={100}
+                        placeholder={t("checkoutPage.cityPlaceholder", "City")}
                         className={inputClass}
                       />
                       {fieldError("city")}
@@ -617,14 +705,18 @@ function Checkout() {
 
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        State *
+                        {t("checkoutPage.state")} *
                       </label>
                       <input
                         type="text"
                         name="state"
                         value={form.state}
                         onChange={handleChange}
-                        placeholder="State"
+                        maxLength={100}
+                        placeholder={t(
+                          "checkoutPage.statePlaceholder",
+                          "State",
+                        )}
                         className={inputClass}
                       />
                       {fieldError("state")}
@@ -632,14 +724,17 @@ function Checkout() {
 
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Postal Code *
+                        {t("checkoutPage.postalCode")} *
                       </label>
                       <input
                         type="text"
                         name="postal_code"
                         value={form.postal_code}
                         onChange={handleChange}
-                        placeholder="6 digit PIN code"
+                        placeholder={t(
+                          "checkoutPage.postalPlaceholder",
+                          "6 digit PIN code",
+                        )}
                         maxLength={6}
                         inputMode="numeric"
                         className={inputClass}
@@ -649,14 +744,18 @@ function Checkout() {
 
                     <div>
                       <label className="mb-2 block text-sm font-medium text-gray-700">
-                        Country *
+                        {t("checkoutPage.country")} *
                       </label>
                       <input
                         type="text"
                         name="country"
                         value={form.country}
                         onChange={handleChange}
-                        placeholder="Country"
+                        maxLength={100}
+                        placeholder={t(
+                          "checkoutPage.countryPlaceholder",
+                          "Country",
+                        )}
                         className={inputClass}
                       />
                       {fieldError("country")}
@@ -667,21 +766,24 @@ function Checkout() {
                     <button
                       type="submit"
                       disabled={savingAddress}
-                      className="rounded-xl bg-violet-700 px-6 py-3 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                      className="rounded-xl bg-violet-700 px-6 py-3 text-sm font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {savingAddress ? "Saving Address..." : "Save Address"}
+                      {savingAddress
+                        ? t("checkoutPage.saveAddressLoading")
+                        : t("checkoutPage.saveAddress")}
                     </button>
 
                     <button
                       type="button"
+                      disabled={savingAddress}
                       onClick={() => {
                         setShowForm(false);
                         setErrors({});
                         setForm(initialForm);
                       }}
-                      className="rounded-xl border border-gray-300 px-6 py-3 text-sm font-semibold text-gray-700 hover:bg-gray-100"
+                      className="rounded-xl border border-gray-300 px-6 py-3 text-sm font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </button>
                   </div>
                 </form>
@@ -693,7 +795,7 @@ function Checkout() {
               <p className="text-sm font-medium text-violet-600">STEP 02</p>
 
               <h2 className="mt-1 text-xl font-bold text-gray-900">
-                Payment Method
+                {t("checkoutPage.paymentMethod")}
               </h2>
 
               <div className="mt-5 flex items-center gap-4 rounded-xl border-2 border-violet-600 bg-violet-50 p-5">
@@ -702,9 +804,11 @@ function Checkout() {
                 </div>
 
                 <div className="flex-1">
-                  <h3 className="font-bold text-gray-900">Cash on Delivery</h3>
+                  <h3 className="font-bold text-gray-900">
+                    {t("checkoutPage.cod")}
+                  </h3>
                   <p className="mt-1 text-sm text-gray-600">
-                    Pay when your order arrives at your doorstep.
+                    {t("checkoutPage.paymentDescription")}
                   </p>
                 </div>
 
@@ -714,7 +818,7 @@ function Checkout() {
               </div>
 
               <p className="mt-3 text-xs text-gray-500">
-                Currently, Cash on Delivery is the available payment method.
+                {t("checkoutPage.paymentAvailable")}
               </p>
             </section>
           </div>
@@ -724,13 +828,15 @@ function Checkout() {
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
               <div className="mb-6">
                 <p className="text-sm font-medium text-violet-600">
-                  FINAL STEP
+                  {t("checkoutPage.finalStep")}
                 </p>
                 <h2 className="mt-1 text-xl font-bold text-gray-900">
-                  Order Summary
+                  {t("checkoutPage.orderSummary")}
                 </h2>
                 <p className="mt-1 text-sm text-gray-500">
-                  {cartItems.length} product(s) in your cart
+                  {t("checkoutPage.productCount", {
+                    count: cartItems.length,
+                  })}
                 </p>
               </div>
 
@@ -755,7 +861,9 @@ function Checkout() {
                       </h3>
 
                       <p className="mt-1 text-xs text-gray-500">
-                        Quantity: {item.quantity}
+                        {t("checkoutPage.quantity", {
+                          count: item.quantity,
+                        })}
                       </p>
 
                       <p className="mt-1 text-sm font-bold text-violet-700">
@@ -772,14 +880,14 @@ function Checkout() {
 
               <div className="mt-6 space-y-4">
                 <div className="flex justify-between text-sm text-gray-600">
-                  <span>Subtotal</span>
+                  <span>{t("checkoutPage.subtotal")}</span>
                   <span className="font-medium text-gray-900">
                     ₹{formatPrice(subtotal)}
                   </span>
                 </div>
 
                 <div className="flex justify-between text-sm text-gray-600">
-                  <span>Shipping</span>
+                  <span>{t("checkoutPage.shipping")}</span>
                   <span className="font-medium text-gray-900">
                     ₹{formatPrice(shipping)}
                   </span>
@@ -787,7 +895,7 @@ function Checkout() {
 
                 <div className="flex justify-between border-t border-dashed border-gray-300 pt-4">
                   <span className="text-base font-bold text-gray-900">
-                    Total Amount
+                    {t("checkoutPage.totalAmount")}
                   </span>
                   <span className="text-xl font-bold text-violet-700">
                     ₹{formatPrice(total)}
@@ -806,27 +914,29 @@ function Checkout() {
                 }
                 className="mt-7 flex w-full items-center justify-center gap-2 rounded-xl bg-violet-700 px-5 py-4 font-bold text-white shadow-md shadow-violet-200 transition hover:bg-violet-800 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:shadow-none"
               >
-                {placingOrder ? "Placing Your Order..." : "Place Order →"}
+                {placingOrder
+                  ? t("checkoutPage.placingOrder")
+                  : `${t("checkoutPage.placeOrder")} →`}
               </button>
 
               {showForm && (
                 <p className="mt-3 text-center text-xs text-orange-600">
-                  Save or cancel your new address form before placing order.
+                  {t("checkoutPage.formWarning")}
                 </p>
               )}
 
               <div className="mt-5 flex items-center justify-center gap-2 text-xs text-gray-500">
                 <span>🔒</span>
-                <span>Your order information is securely submitted.</span>
+                <span>{t("checkoutPage.secureInfo")}</span>
               </div>
             </div>
 
             <div className="mt-4 rounded-xl border border-green-200 bg-green-50 p-4">
               <p className="text-sm font-semibold text-green-800">
-                ✓ Easy and convenient checkout
+                ✓ {t("checkoutPage.easyCheckout")}
               </p>
               <p className="mt-1 text-xs text-green-700">
-                Pay safely when your order is delivered.
+                {t("checkoutPage.deliveryPayment")}
               </p>
             </div>
           </aside>
@@ -836,12 +946,18 @@ function Checkout() {
       {/* Order Confirmation Dialog */}
       <ConfirmDialog
         isOpen={showOrderDialog}
-        title="Confirm Your Order?"
-        message={`Are you sure you want to place this order for ₹${formatPrice(total)} with Cash on Delivery?`}
-        confirmText="Confirm Order"
-        cancelText="Review Order"
+        title={t("checkoutPage.confirmTitle")}
+        message={t("checkoutPage.confirmMessage", {
+          amount: formatPrice(total),
+        })}
+        confirmText={t("checkoutPage.confirmOrder")}
+        cancelText={t("checkoutPage.reviewOrder")}
         onConfirm={confirmPlaceOrder}
-        onClose={() => setShowOrderDialog(false)}
+        onClose={() => {
+          if (!placingOrder) {
+            setShowOrderDialog(false);
+          }
+        }}
         loading={placingOrder}
         variant="primary"
       />

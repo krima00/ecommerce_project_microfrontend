@@ -3,6 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreOrderRequest;
+use App\Http\Requests\UpdateOrderStatusRequest;
+use App\Http\Requests\UpdatePaymentStatusRequest;
+use App\Http\Resources\OrderResource;
+use App\Http\Resources\PaymentResource;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
@@ -14,22 +19,17 @@ use Illuminate\Validation\ValidationException;
 class OrderController extends Controller
 {
     // Create order from cart
-    public function store(Request $request)
+    public function store(StoreOrderRequest $request)
     {
-        $validated = $request->validate([
-            'address_id' => ['required', 'integer', 'exists:addresses,id'],
-        ]);
-
+        $validated = $request->validated();
         $user = $request->user();
 
         $order = DB::transaction(function () use ($user, $validated) {
 
-            // Get and lock customer's address
             $address = $user->addresses()
                 ->lockForUpdate()
                 ->findOrFail($validated['address_id']);
 
-            // Lock customer's cart
             $cart = $user->cart()
                 ->lockForUpdate()
                 ->first();
@@ -40,7 +40,6 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Lock cart items in a consistent product order
             $cartItems = $cart->items()
                 ->orderBy('product_id')
                 ->orderBy('id')
@@ -53,14 +52,11 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Calculate amounts in paise
             $subtotalPaise = 0;
-
             $orderItems = [];
 
             foreach ($cartItems as $cartItem) {
 
-                // Lock product to prevent stock race conditions
                 $product = Product::whereKey($cartItem->product_id)
                     ->lockForUpdate()
                     ->first();
@@ -73,7 +69,6 @@ class OrderController extends Controller
                     ]);
                 }
 
-                // Check available stock
                 if ($cartItem->quantity > $product->stock) {
                     throw ValidationException::withMessages([
                         'stock' => [
@@ -82,20 +77,16 @@ class OrderController extends Controller
                     ]);
                 }
 
-                // Convert product price into paise
                 $unitPricePaise = (int) round(
                     (float) $product->price * 100
                 );
 
-                // Calculate line total
                 $lineTotalPaise = $unitPricePaise * $cartItem->quantity;
 
                 $subtotalPaise += $lineTotalPaise;
 
-                // Reduce stock inside transaction
                 $product->decrement('stock', $cartItem->quantity);
 
-                // Prepare order item
                 $orderItems[] = [
                     'product_id' => $product->id,
                     'product_name' => $product->name,
@@ -116,52 +107,35 @@ class OrderController extends Controller
             // Discount: ₹0
             $discountAmountPaise = 0;
 
-            // Calculate final amount in paise
             $totalAmountPaise = $subtotalPaise
                 + $shippingAmountPaise
                 - $discountAmountPaise;
 
-            // Convert amounts into rupees for database storage
             $subtotal = number_format(
-                $subtotalPaise / 100,
-                2,
-                '.',
-                ''
+                $subtotalPaise / 100, 2, '.', ''
             );
 
             $shippingAmount = number_format(
-                $shippingAmountPaise / 100,
-                2,
-                '.',
-                ''
+                $shippingAmountPaise / 100, 2, '.', ''
             );
 
             $discountAmount = number_format(
-                $discountAmountPaise / 100,
-                2,
-                '.',
-                ''
+                $discountAmountPaise / 100, 2, '.', ''
             );
 
             $totalAmount = number_format(
-                $totalAmountPaise / 100,
-                2,
-                '.',
-                ''
+                $totalAmountPaise / 100, 2, '.', ''
             );
 
-            // Create order
             $order = Order::create([
                 'user_id' => $user->id,
                 'address_id' => $address->id,
                 'order_number' => 'ORD-' . strtoupper(Str::random(12)),
                 'status' => Order::STATUS_PENDING,
-
                 'subtotal' => $subtotal,
                 'shipping_amount' => $shippingAmount,
                 'total_amount' => $totalAmount,
 
-                // Save delivery address snapshot
                 'delivery_name' => $address->full_name,
                 'delivery_phone' => $address->phone,
                 'delivery_address_line1' => $address->address_line1,
@@ -172,7 +146,6 @@ class OrderController extends Controller
                 'delivery_country' => $address->country,
             ]);
 
-            // Create order items
             $order->items()->createMany($orderItems);
 
             // Create manual COD payment record
@@ -186,17 +159,18 @@ class OrderController extends Controller
                 'payment_status' => Payment::STATUS_PENDING,
             ]);
 
-            // Clear cart after successful order creation
             $cart->items()->delete();
 
             return $order;
 
         }, 3);
 
+        $order->load(['items', 'payment']);
+
         return response()->json([
             'success' => true,
             'message' => 'Order created successfully.',
-            'data' => $order->load(['items', 'payment']),
+            'data' => new OrderResource($order),
         ], 201);
     }
 
@@ -208,6 +182,10 @@ class OrderController extends Controller
             ->with(['items', 'payment'])
             ->latest()
             ->paginate(10);
+
+        $orders->getCollection()->transform(function ($order) {
+            return (new OrderResource($order))->resolve();
+        });
 
         return response()->json([
             'success' => true,
@@ -227,7 +205,7 @@ class OrderController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Order details retrieved successfully.',
-            'data' => $order,
+            'data' => new OrderResource($order),
         ]);
     }
 
@@ -238,12 +216,10 @@ class OrderController extends Controller
 
         DB::transaction(function () use ($user, $id) {
 
-            // Get and lock customer's order
             $order = $user->orders()
                 ->lockForUpdate()
                 ->findOrFail($id);
 
-            // Only pending orders can be cancelled
             if ($order->status !== Order::STATUS_PENDING) {
                 throw ValidationException::withMessages([
                     'order' => [
@@ -252,12 +228,10 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Lock payment record
             $payment = $order->payment()
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Get order items
             $orderItems = $order->items()
                 ->orderBy('product_id')
                 ->orderBy('id')
@@ -266,18 +240,15 @@ class OrderController extends Controller
 
             foreach ($orderItems as $orderItem) {
 
-                // Product might have been deleted
                 if (!$orderItem->product_id) {
                     continue;
                 }
 
-                // Lock product
                 $product = Product::whereKey($orderItem->product_id)
                     ->lockForUpdate()
                     ->first();
 
                 if ($product) {
-                    // Restore product stock
                     $product->increment(
                         'stock',
                         $orderItem->quantity
@@ -285,12 +256,10 @@ class OrderController extends Controller
                 }
             }
 
-            // Update order status
             $order->update([
                 'status' => Order::STATUS_CANCELLED,
             ]);
 
-            // Update payment status
             $payment->update([
                 'payment_status' => Payment::STATUS_CANCELLED,
             ]);
@@ -304,9 +273,8 @@ class OrderController extends Controller
     }
 
     // Update order status (Admin only)
-    public function updateStatus(Request $request, int $id)
+    public function updateStatus(UpdateOrderStatusRequest $request, int $id)
     {
-        // Check administrator access
         if (!$request->user()->is_admin) {
             return response()->json([
                 'success' => false,
@@ -314,20 +282,12 @@ class OrderController extends Controller
             ], 403);
         }
 
-        // Validate new status
-        $validated = $request->validate([
-            'status' => [
-                'required',
-                'in:confirmed,processing,shipped,delivered',
-            ],
-        ]);
+        $validated = $request->validated();
 
         $order = DB::transaction(function () use ($id, $validated) {
 
-            // Lock order while updating
             $order = Order::lockForUpdate()->findOrFail($id);
 
-            // Allowed status transitions
             $allowedTransitions = [
                 Order::STATUS_PENDING => Order::STATUS_CONFIRMED,
                 Order::STATUS_CONFIRMED => Order::STATUS_PROCESSING,
@@ -345,7 +305,6 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Update order status
             $order->update([
                 'status' => $validated['status'],
             ]);
@@ -357,14 +316,15 @@ class OrderController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Order status updated successfully.',
-            'data' => $order,
+            'data' => new OrderResource($order),
         ]);
     }
 
     // Update payment status (Admin only)
-    public function updatePaymentStatus(Request $request, int $orderId)
-    {
-        // Check administrator access
+    public function updatePaymentStatus(
+        UpdatePaymentStatusRequest $request,
+        int $orderId
+    ) {
         if (!$request->user()->is_admin) {
             return response()->json([
                 'success' => false,
@@ -372,20 +332,12 @@ class OrderController extends Controller
             ], 403);
         }
 
-        // Validate payment status
-        $validated = $request->validate([
-            'payment_status' => [
-                'required',
-                'in:paid',
-            ],
-        ]);
+        $validated = $request->validated();
 
         $payment = DB::transaction(function () use ($orderId, $validated) {
 
-            // Lock order
             $order = Order::lockForUpdate()->findOrFail($orderId);
 
-            // Payment can be collected only after delivery
             if ($order->status !== Order::STATUS_DELIVERED) {
                 throw ValidationException::withMessages([
                     'order' => [
@@ -394,7 +346,6 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Lock payment record
             $payment = $order->payment()
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -407,7 +358,6 @@ class OrderController extends Controller
                 ]);
             }
 
-            // Update payment status
             $payment->update([
                 'payment_status' => $validated['payment_status'],
             ]);
@@ -419,11 +369,11 @@ class OrderController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Payment status updated successfully.',
-            'data' => $payment,
+            'data' => new PaymentResource($payment),
         ]);
     }
 
-
+    // Display all orders (Admin only)
     public function adminIndex(Request $request)
     {
         $query = Order::with([
@@ -432,7 +382,6 @@ class OrderController extends Controller
             'payment',
         ]);
 
-        // Search by order number or customer name
         if ($request->filled('search')) {
             $search = $request->search;
 
@@ -444,12 +393,10 @@ class OrderController extends Controller
             });
         }
 
-        // Filter by order status
         if ($request->filled('status')) {
             $query->where('status', $request->status);
         }
 
-        // Filter by payment status
         if ($request->filled('payment_status')) {
             $query->whereHas('payment', function ($paymentQuery) use ($request) {
                 $paymentQuery->where(
@@ -461,12 +408,15 @@ class OrderController extends Controller
 
         $orders = $query->latest()->paginate(10);
 
+        $orders->getCollection()->transform(function ($order) {
+            return (new OrderResource($order))->resolve();
+        });
+
         return response()->json([
             'success' => true,
             'data' => $orders,
         ]);
     }
-
 
     // Display particular order details (Admin only)
     public function adminShow(int $id)
@@ -480,10 +430,7 @@ class OrderController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Order details retrieved successfully.',
-            'data' => $order,
+            'data' => new OrderResource($order),
         ]);
     }
-
-
-
 }

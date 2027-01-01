@@ -3,12 +3,15 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreAddressRequest;
+use App\Http\Requests\UpdateAddressRequest;
+use App\Http\Resources\AddressResource;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class AddressController extends Controller
 {
-    //fetch all address for curent user
+    // Fetch all addresses for current user
     public function index(Request $request)
     {
         $addresses = $request->user()
@@ -19,24 +22,14 @@ class AddressController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Addresses retrieved successfully.',
-            'data' => $addresses,
+            'data' => AddressResource::collection($addresses),
         ]);
     }
 
     // Add a new address
-    public function store(Request $request)
+    public function store(StoreAddressRequest $request)
     {
-        $validated = $request->validate([
-            'full_name' => ['required', 'string', 'max:255'],
-            'phone' => ['required', 'string', 'max:20'],
-            'address_line1' => ['required', 'string', 'max:255'],
-            'address_line2' => ['nullable', 'string', 'max:255'],
-            'city' => ['required', 'string', 'max:100'],
-            'state' => ['required', 'string', 'max:100'],
-            'postal_code' => ['required', 'string', 'max:20'],
-            'country' => ['required', 'string', 'max:100'],
-            'is_default' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $user = $request->user();
 
@@ -51,12 +44,12 @@ class AddressController extends Controller
 
             $isDefault = $validated['is_default'] ?? false;
 
-            // First address automatically becomes the default.
+            // First address automatically becomes default
             if (!$hasAddress) {
                 $isDefault = true;
             }
 
-            // Clear the previous default address as false 
+            // Clear previous default address
             if ($isDefault) {
                 $user->addresses()->update([
                     'is_default' => false,
@@ -71,24 +64,14 @@ class AddressController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Address added successfully.',
-            'data' => $address,
+            'data' => new AddressResource($address),
         ], 201);
     }
 
     // Update an existing address
-    public function update(Request $request, int $id)
+    public function update(UpdateAddressRequest $request, int $id)
     {
-        $validated = $request->validate([
-            'full_name' => ['sometimes', 'required', 'string', 'max:255'],
-            'phone' => ['sometimes', 'required', 'string', 'max:20'],
-            'address_line1' => ['sometimes', 'required', 'string', 'max:255'],
-            'address_line2' => ['sometimes', 'nullable', 'string', 'max:255'],
-            'city' => ['sometimes', 'required', 'string', 'max:100'],
-            'state' => ['sometimes', 'required', 'string', 'max:100'],
-            'postal_code' => ['sometimes', 'required', 'string', 'max:20'],
-            'country' => ['sometimes', 'required', 'string', 'max:100'],
-            'is_default' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $user = $request->user();
 
@@ -99,14 +82,13 @@ class AddressController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Only find addresses belonging to this user.
+            // Only find addresses belonging to this user
             $address = $user->addresses()
                 ->whereKey($id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-
-            //if user is set to default address set to true and make other 's address to be false 
+            // Handle default address changes
             if (array_key_exists('is_default', $validated)) {
 
                 if ($validated['is_default']) {
@@ -114,6 +96,7 @@ class AddressController extends Controller
                     $user->addresses()->update([
                         'is_default' => false,
                     ]);
+
                 } elseif ($address->is_default) {
 
                     $newDefault = $user->addresses()
@@ -126,12 +109,11 @@ class AddressController extends Controller
                             'is_default' => true,
                         ]);
                     } else {
-
                         $validated['is_default'] = true;
                     }
                 }
             }
-            //saves changes
+
             $address->update($validated);
 
             return $address->fresh();
@@ -140,7 +122,7 @@ class AddressController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Address updated successfully.',
-            'data' => $address,
+            'data' => new AddressResource($address),
         ]);
     }
 
@@ -165,7 +147,7 @@ class AddressController extends Controller
 
             $address->delete();
 
-            // If the deleted address was default, choose another one.
+            // If deleted address was default, choose another one
             if ($wasDefault) {
                 $newDefault = $user->addresses()
                     ->latest()

@@ -17,6 +17,7 @@ import Customers from "./Customers";
 import CustomerDetails from "./CustomerDetails";
 import Payments from "./Payments";
 import SalesReport from "./SalesReport";
+import ReturnRequests from "./ReturnRequests";
 
 function ProtectedAdminRoute() {
   const token = localStorage.getItem("auth_token");
@@ -56,8 +57,11 @@ function App() {
             <Route path="/categories" element={<Categories />} />
             <Route path="/customers" element={<Customers />} />
             <Route path="/customers/:id" element={<CustomerDetails />} />
-            <Route path="payments" element={<Payments />} />
-            <Route path="sales-report" element={<SalesReport />} />
+            <Route path="/payments" element={<Payments />} />
+            <Route path="/sales-report" element={<SalesReport />} />
+
+            {/* Return Management */}
+            <Route path="/return-requests" element={<ReturnRequests />} />
           </Route>
         </Route>
 

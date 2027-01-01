@@ -16,53 +16,138 @@ function Customers() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const token = localStorage.getItem("auth_token");
-
   // Fetch customers
-  const fetchCustomers = async () => {
+  const fetchCustomers = async (signal) => {
+    const token = localStorage.getItem("auth_token");
+
+    if (!token) {
+      setCustomers([]);
+      setError("Your session has expired. Please login again.");
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setError("");
 
       const response = await axios.get(`${API_URL}/admin/customers`, {
         params: {
-          search: search || undefined,
+          search: search.trim() || undefined,
           page,
         },
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
         },
+        signal,
       });
 
-      setCustomers(response.data.data.data);
-      setLastPage(response.data.data.last_page);
+      // Validate API response
+      const result = response.data?.data;
+
+      if (!result || !Array.isArray(result.data)) {
+        throw new Error("Invalid customers response from server.");
+      }
+
+      const validCustomers = result.data.filter(
+        (customer) =>
+          customer &&
+          Number.isInteger(Number(customer.id)) &&
+          Number(customer.id) > 0,
+      );
+
+      const responseLastPage = Number(result.last_page);
+
+      setCustomers(validCustomers);
+      setLastPage(
+        Number.isInteger(responseLastPage) && responseLastPage >= 1
+          ? responseLastPage
+          : 1,
+      );
     } catch (error) {
-      setError(error.response?.data?.message || "Unable to load customers.");
+      if (error.code === "ERR_CANCELED") return;
+
+      setCustomers([]);
+      setError(
+        error.response?.data?.message ||
+          error.message ||
+          "Unable to load customers.",
+      );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchCustomers();
+    const controller = new AbortController();
+
+    fetchCustomers(controller.signal);
+
+    return () => {
+      controller.abort();
+    };
   }, [page, search]);
 
   // Search customers
   const handleSearch = (e) => {
-    setSearch(e.target.value);
+    const value = e.target.value.slice(0, 100);
+
+    setSearch(value);
     setPage(1);
   };
 
-  // Format date
+  // Format date safely
   const formatDate = (date) => {
     if (!date) return "N/A";
 
-    return new Date(date).toLocaleDateString("en-IN", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "N/A";
+    }
+
+    return parsedDate.toLocaleDateString("en-IN", {
       day: "2-digit",
       month: "short",
       year: "numeric",
     });
+  };
+
+  // Safe customer values
+  const getCustomerName = (customer) => {
+    return typeof customer.name === "string" && customer.name.trim()
+      ? customer.name.trim()
+      : "Unknown Customer";
+  };
+
+  const getOrdersCount = (customer) => {
+    const count = Number(customer.orders_count);
+
+    return Number.isInteger(count) && count >= 0 ? count : 0;
+  };
+
+  // View customer details
+  const handleViewDetails = (customerId) => {
+    const id = Number(customerId);
+
+    if (!Number.isInteger(id) || id <= 0) {
+      setError("Invalid customer ID.");
+      return;
+    }
+
+    navigate(`/customers/${id}`);
+  };
+
+  // Pagination
+  const handlePrevious = () => {
+    setPage((current) => Math.max(1, current - 1));
+  };
+
+  const handleNext = () => {
+    setPage((current) => Math.min(lastPage, current + 1));
   };
 
   return (
@@ -94,6 +179,7 @@ function Customers() {
               <p className="text-sm font-medium text-gray-500">
                 Customers on Page
               </p>
+
               <h2 className="mt-2 text-2xl font-bold text-gray-900">
                 {customers.length}
               </h2>
@@ -113,6 +199,7 @@ function Customers() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm font-medium text-gray-500">Current Page</p>
+
               <h2 className="mt-2 text-2xl font-bold text-gray-900">
                 {page} / {lastPage}
               </h2>
@@ -135,6 +222,7 @@ function Customers() {
         <div className="flex flex-col justify-between gap-4 border-b border-gray-100 p-5 md:flex-row md:items-center md:p-6">
           <div>
             <h2 className="font-bold text-gray-900">All Customers</h2>
+
             <p className="mt-1 text-xs text-gray-400">
               Search and view your registered customers.
             </p>
@@ -150,6 +238,7 @@ function Customers() {
               placeholder="Search by name or email..."
               value={search}
               onChange={handleSearch}
+              maxLength={100}
               className="w-full rounded-xl border border-gray-200 bg-gray-50 py-3 pl-11 pr-4 text-sm outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50"
             />
           </div>
@@ -158,7 +247,18 @@ function Customers() {
         {/* Error */}
         {error && (
           <div className="mx-5 mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 md:mx-6">
-            {error}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{error}</span>
+
+              <button
+                type="button"
+                onClick={() => fetchCustomers()}
+                disabled={loading}
+                className="rounded-lg bg-red-100 px-3 py-2 font-semibold hover:bg-red-200 disabled:opacity-50"
+              >
+                Try Again
+              </button>
+            </div>
           </div>
         )}
 
@@ -167,6 +267,7 @@ function Customers() {
           {loading ? (
             <div className="flex flex-col items-center justify-center py-16">
               <div className="h-9 w-9 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-600" />
+
               <p className="mt-3 text-sm text-gray-500">Loading customers...</p>
             </div>
           ) : (
@@ -183,59 +284,67 @@ function Customers() {
 
               <tbody className="divide-y divide-gray-100">
                 {customers.length > 0 ? (
-                  customers.map((customer) => (
-                    <tr
-                      key={customer.id}
-                      className="transition hover:bg-gray-50/80"
-                    >
-                      <td className="px-6 py-5">
-                        <div className="flex items-center gap-3">
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-bold text-indigo-700">
-                            {customer.name?.charAt(0).toUpperCase() || "?"}
+                  customers.map((customer) => {
+                    const name = getCustomerName(customer);
+
+                    return (
+                      <tr
+                        key={customer.id}
+                        className="transition hover:bg-gray-50/80"
+                      >
+                        <td className="px-6 py-5">
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-bold text-indigo-700">
+                              {name.charAt(0).toUpperCase()}
+                            </div>
+
+                            <div>
+                              <p className="font-semibold text-gray-800">
+                                {name}
+                              </p>
+
+                              <p className="mt-1 text-xs text-gray-400">
+                                Customer #{customer.id}
+                              </p>
+                            </div>
                           </div>
+                        </td>
 
-                          <div>
-                            <p className="font-semibold text-gray-800">
-                              {customer.name}
-                            </p>
-                            <p className="mt-1 text-xs text-gray-400">
-                              Customer #{customer.id}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
+                        <td className="px-6 py-5 text-sm text-gray-600">
+                          {customer.email || "N/A"}
+                        </td>
 
-                      <td className="px-6 py-5 text-sm text-gray-600">
-                        {customer.email}
-                      </td>
+                        <td className="px-6 py-5">
+                          <span className="inline-flex rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
+                            {getOrdersCount(customer)} Orders
+                          </span>
+                        </td>
 
-                      <td className="px-6 py-5">
-                        <span className="inline-flex rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
-                          {customer.orders_count || 0} Orders
-                        </span>
-                      </td>
+                        <td className="px-6 py-5 text-sm text-gray-500">
+                          {formatDate(customer.created_at)}
+                        </td>
 
-                      <td className="px-6 py-5 text-sm text-gray-500">
-                        {formatDate(customer.created_at)}
-                      </td>
-
-                      <td className="px-6 py-5 text-right">
-                        <button
-                          onClick={() => navigate(`/customers/${customer.id}`)}
-                          className="rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
-                        >
-                          View Details →
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        <td className="px-6 py-5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleViewDetails(customer.id)}
+                            className="rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                          >
+                            View Details →
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 ) : (
                   <tr>
                     <td colSpan="5" className="px-6 py-16 text-center">
                       <div className="text-4xl">👥</div>
+
                       <p className="mt-3 font-semibold text-gray-700">
                         No customers found
                       </p>
+
                       <p className="mt-1 text-sm text-gray-400">
                         Try searching with another name or email.
                       </p>
@@ -256,16 +365,18 @@ function Customers() {
 
           <div className="flex gap-2">
             <button
-              disabled={page === 1 || loading}
-              onClick={() => setPage(page - 1)}
+              type="button"
+              disabled={page <= 1 || loading}
+              onClick={handlePrevious}
               className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
               ← Previous
             </button>
 
             <button
-              disabled={page === lastPage || lastPage === 0 || loading}
-              onClick={() => setPage(page + 1)}
+              type="button"
+              disabled={page >= lastPage || loading}
+              onClick={handleNext}
               className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Next →
