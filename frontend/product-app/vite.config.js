@@ -4,6 +4,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { federation } from "@module-federation/vite";
 
 export default defineConfig({
+  base: "/ecommerce_project_microfrontend/product-app/",
+
   plugins: [
     react(),
     tailwindcss(),
@@ -23,6 +25,7 @@ export default defineConfig({
         i18next: { singleton: true },
         "react-i18next": { singleton: true },
       },
+
       dts: false,
     }),
   ],

@@ -4,6 +4,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { federation } from "@module-federation/vite";
 
 export default defineConfig({
+  base: "/ecommerce_project_microfrontend/checkout-app/",
+
   plugins: [
     react(),
     tailwindcss(),

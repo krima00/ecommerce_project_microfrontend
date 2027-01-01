@@ -1,4 +1,3 @@
-
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -9,6 +8,8 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: "/ecommerce_project_microfrontend/cart-app/",
+
   plugins: [
     react(),
     tailwindcss(),
@@ -27,6 +28,7 @@ export default defineConfig({
         i18next: { singleton: true },
         "react-i18next": { singleton: true },
       },
+
       dts: false,
     }),
   ],
@@ -41,6 +43,7 @@ export default defineConfig({
   server: {
     port: 5002,
     strictPort: true,
+
     fs: {
       allow: [".."],
     },
